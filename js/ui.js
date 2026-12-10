@@ -3,7 +3,7 @@
  * Receives data as arguments — no direct dependency on state.js.
  */
 
-import { AWS_FEATURES } from './data/aws.js';
+import { AWS_FEATURES, getAwsActions } from './data/aws.js';
 import { AZURE_FEATURES } from './data/azure.js';
 import { GCP_FEATURES } from './data/gcp.js';
 
@@ -352,8 +352,10 @@ function getPermissionCount(providerId, featureId) {
   if (!feature) return '';
 
   if (providerId === 'aws') {
-    if (feature.actions && feature.actions.length > 0) {
-      return `${feature.actions.length} actions`;
+    // Same count as the policy generated for this feature alone
+    const actionCount = getAwsActions([featureId]).length;
+    if (actionCount > 0) {
+      return `${actionCount} actions`;
     }
     if (feature.policies && feature.policies.length > 0) {
       return `${feature.policies.length} policies`;
