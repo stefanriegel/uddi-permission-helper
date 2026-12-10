@@ -390,12 +390,12 @@ SUBSCRIPTION_ID="<SUBSCRIPTION_ID>"
 SCOPE="/subscriptions/\${SUBSCRIPTION_ID}"`}`);
 
   // Service principal — must exist before any role assignment
-  parts.push(`# Service principal for the application; created only if it does not exist yet
-# (an app registered in the Azure Portal already has one).
-az ad sp show --id "\${APPLICATION_ID}" --output none 2>/dev/null || az ad sp create --id "\${APPLICATION_ID}"`);
-
-  parts.push(`# Role assignments need the object ID of the service principal, not the application (client) ID.
-SP_OBJECT_ID=$(az ad sp show --id "\${APPLICATION_ID}" --query id --output tsv)`);
+  parts.push(`# Object ID of the application's service principal (role assignments need it, not the application ID).
+# The service principal is created only if the lookup finds none; a failed lookup stops the script.
+SP_OBJECT_ID=$(az ad sp list --filter "appId eq '\${APPLICATION_ID}'" --query "[0].id" --output tsv)
+if [ -z "\${SP_OBJECT_ID}" ]; then
+  SP_OBJECT_ID=$(az ad sp create --id "\${APPLICATION_ID}" --query id --output tsv)
+fi`);
 
   if (hasMultiSub) {
     parts.push(`# Multi-Subscription: roles are created and assigned at management group scope
@@ -568,7 +568,7 @@ export function generateAzureGuide(selectedFeatureIds) {
   steps.push(`${stepNum}. In the Infoblox Portal, go to Integrations > Discovery > Cloud > Create > Azure and click Create Application. With Type of Access "Client ID + Tenant ID" (the default) the portal shows an Application ID and Application Name; no client secret is needed.`);
   stepNum++;
 
-  steps.push(`${stepNum}. In Azure, create the service principal for that application: az ad sp create --id <application ID shown in the Infoblox Portal>`);
+  steps.push(`${stepNum}. In Azure, if the service principal for that application does not exist yet, create it: az ad sp create --id <application ID shown in the Infoblox Portal>`);
   stepNum++;
 
   steps.push(`${stepNum}. Alternative (static credentials): instead of steps 1-2, go to Microsoft Entra ID > App registrations > New registration in the Azure Portal, create a client secret under Certificates & secrets and note the Tenant ID, Client (Application) ID, and Client Secret.${hasMultiSub ? ' Infoblox documents multi-subscription discovery with static credentials.' : ''}`);
@@ -603,12 +603,10 @@ export function generateAzureGuide(selectedFeatureIds) {
 
   // Final steps: Infoblox Portal, one step per credential option so their inputs stay apart
   steps.push(`${stepNum}. Finish the discovery configuration under Integrations > Discovery > Cloud: ${hasMultiSub
-    ? 'set Account Preference to "Auto-Discover Multiple" for the multi-subscription discovery job'
+    ? 'set Account Preference to "Auto-Discover Multiple" for the multi-subscription discovery job and enter the target Subscription ID when the discovery wizard asks for it, apart from the credential fields'
     : 'keep Account Preference "Single"'}.`);
   stepNum++;
-  steps.push(`${stepNum}. Credential option Client ID + Tenant ID: enter the Tenant ID${hasMultiSub
-    ? '. Infoblox documents the Subscription ID input only for Account Preference "Single"'
-    : ' and the Subscription ID'}.`);
+  steps.push(`${stepNum}. Credential option Client ID + Tenant ID: enter the Tenant ID${hasMultiSub ? '' : ' and the Subscription ID'}.`);
   stepNum++;
   steps.push(`${stepNum}. Credential option static credentials${hasMultiSub ? ' (Infoblox documents multi-subscription discovery with these)' : ''}: in the Infoblox Portal, create the credential under Configure > Administration > Credentials > Create > Microsoft Azure (Tenant ID, Client ID, Client Secret) and select it in the discovery configuration.`);
 

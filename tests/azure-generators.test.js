@@ -25,8 +25,8 @@ const MULTI_ONLY_HINT = /only changes the scope of the roles[\s\S]*Select at lea
 
 // Pastes the script into a shell the way a customer does, with `az` replaced by a
 // shell function that logs each call (arguments joined by "|") and fails where told.
-function runPasted(script, failOn = 'NEVER') {
-  const stub = `exec 2>&1\naz() { echo "AZ|$1|$2|$3|$*" >&2 ; case "$*" in ${failOn}) return 1 ;; esac ; if [ "$3" = show ]; then echo sp-object-id ; fi ; }`;
+function runPasted(script, failOn = 'NEVER', foundSpId = 'found-sp-id') {
+  const stub = `exec 2>&1\naz() { echo "AZ|$1|$2|$3|$*" >&2 ; case "$*" in ${failOn}) return 1 ;; esac ; if [ "$3" = list ]; then echo "${foundSpId}" ; fi ; if [ "$3" = create ] && [ "$2" = sp ]; then echo created-sp-id ; fi ; }`;
   return execFileSync('bash', ['-c', `${stub}\n${script}\necho "CALLER_ALIVE status=$?"`], { encoding: 'utf8' });
 }
 
@@ -180,11 +180,32 @@ describe('generateAzurePolicy', () => {
 
   it('creates the service principal before the first role assignment', () => {
     const result = generateAzurePolicy(ALL_IDS);
-    const spCreate = result.indexOf('az ad sp create --id');
-    const objectId = result.indexOf('SP_OBJECT_ID=$(az ad sp show');
+    const objectId = result.indexOf('SP_OBJECT_ID=$(az ad sp list');
+    const spCreate = result.indexOf('SP_OBJECT_ID=$(az ad sp create --id');
     const firstAssignment = result.indexOf('az role assignment create');
     assert.ok(spCreate !== -1, 'should create the service principal');
-    assert.ok(spCreate < objectId && objectId < firstAssignment, 'order: create SP, look up object ID, assign');
+    assert.ok(objectId !== -1 && objectId < spCreate && spCreate < firstAssignment, 'order: look up object ID, create SP if absent, assign');
+  });
+
+  it('stops without creating when the service principal lookup fails', () => {
+    const out = runPasted(generateAzurePolicy(ALL_IDS), '*sp\\ list*');
+    assert.deepEqual(out.match(/AZ\|\w+\|\w+\|\w+/g), ['AZ|ad|sp|list'], 'the lookup is the only az call');
+    assert.ok(out.includes('CALLER_ALIVE status=1'));
+  });
+
+  it('creates the service principal once when the lookup finds none and assigns with its ID', () => {
+    const out = runPasted(generateAzurePolicy(ALL_IDS), 'NEVER', '');
+    assert.equal(out.match(/AZ\|ad\|sp\|create/g).length, 1);
+    const assignees = [...out.matchAll(/--assignee-object-id (\S+)/g)].map(m => m[1]);
+    assert.ok(assignees.length > 0 && assignees.every(a => a === 'created-sp-id'));
+    assert.ok(out.includes('CALLER_ALIVE status=0'));
+  });
+
+  it('does not create the service principal when the lookup finds it', () => {
+    const out = runPasted(generateAzurePolicy(ALL_IDS));
+    assert.ok(!out.includes('AZ|ad|sp|create'));
+    const assignees = [...out.matchAll(/--assignee-object-id (\S+)/g)].map(m => m[1]);
+    assert.ok(assignees.length > 0 && assignees.every(a => a === 'found-sp-id'));
   });
 
   it('assigns by service principal object ID', () => {
@@ -277,7 +298,7 @@ describe('generateAzurePolicy', () => {
       assert.equal(lines[1], '(');
       assert.equal(lines[2], 'set -euo pipefail');
       assert.equal(lines[lines.length - 1], ')');
-      const firstAz = lines.findIndex(l => l.startsWith('az '));
+      const firstAz = lines.findIndex(l => l.includes('az '));
       const assigned = lines.slice(0, firstAz).filter(l => /^[A-Z_]+=/.test(l)).map(l => l.split('=')[0]);
       assert.deepEqual(assigned, ['APPLICATION_ID', ids.includes('multiSubscription') ? 'MANAGEMENT_GROUP_ID' : 'SUBSCRIPTION_ID', 'SCOPE']);
     }
@@ -484,7 +505,8 @@ describe('generateAzureGuide', () => {
   it('ends with multi-subscription onboarding for multiSubscription', () => {
     const [discovery, clientId, staticCreds] = generateAzureGuide(['vnetNetworkDiscovery', 'multiSubscription']).trim().split('\n').slice(-3);
     assert.ok(discovery.includes('Account Preference to "Auto-Discover Multiple"') && !discovery.includes('"Single"'));
-    assert.ok(!clientId.includes('and the Subscription ID'), 'does not ask for one subscription ID');
+    assert.ok(discovery.includes('enter the target Subscription ID when the discovery wizard asks for it, apart from the credential fields'));
+    assert.ok(!(discovery + clientId + staticCreds).includes('only for Account Preference'), 'no claim that Subscription ID is Single-only');
     assert.ok(!clientId.includes('Client Secret'));
     assert.ok(staticCreds.includes('(Tenant ID, Client ID, Client Secret)') && staticCreds.toLowerCase().includes('infoblox portal'));
   });

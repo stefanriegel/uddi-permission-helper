@@ -494,7 +494,11 @@ describe('generateAwsGuide', () => {
     assert.equal(organizationsSteps.length, 1);
     assert.match(organizationsSteps[0], /^\d+\. Optional, parent \(management\) account only: .*automatically/);
     assert.ok(organizationsSteps[0].includes('"Auto-Discover Multiple"'));
-    assert.ok(organizationsSteps[0].includes('delegation policy at the AWS Organizations level'));
+    // The delegation policy is needed only when discovery runs from a member account.
+    const delegationSentences = organizationsSteps[0].split(/(?<=\.) /).filter(sentence => /delegation/.test(sentence));
+    assert.equal(delegationSentences.length, 1);
+    assert.match(delegationSentences[0], /^Only if the account you discover from is a member account, not the AWS management account:/);
+    assert.match(organizationsSteps[0], /"AWSOrganizationsReadOnlyAccess" to the role in the parent account\. Only if/);
     assert.ok(guide.includes('This selection only sets up the role trust in each account; discovery still needs the permissions policy'));
     assert.ok(!guide.includes('"InfobloxUDDI-Discovery"'), 'no policy was generated, so none is named');
   });

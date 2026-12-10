@@ -414,7 +414,8 @@ const GCP_CLI_VARIABLES = [
   ['FOLDER_ID', 'Numeric ID of the folder to discover', '123456789012']
 ];
 /** How to narrow organization-level bindings to one folder. */
-const GCP_FOLDER_HINT = 'grant roles/resourcemanager.folderViewer and the custom role on that folder and leave out roles/resourcemanager.organizationViewer';
+const gcpFolderHint = customRole =>
+  `grant roles/resourcemanager.folderViewer${customRole ? ' and the custom role' : ''} on that folder and leave out roles/resourcemanager.organizationViewer`;
 
 /**
  * Describe the single custom role that holds the custom permissions.
@@ -484,7 +485,7 @@ export function generateGcpPolicy(selectedFeatureIds) {
 
   if (orgRoles.length > 0) {
     parts.push(`# The bindings below cover the whole organization. To limit discovery to one
-# folder, ${GCP_FOLDER_HINT}:
+# folder, ${gcpFolderHint(customRole)}:
 #   gcloud resource-manager folders add-iam-policy-binding <FOLDER_ID> --member=... --role=...`);
   }
 
@@ -610,7 +611,7 @@ export function generateGcpTerraform(selectedFeatureIds) {
 
   if (orgRoles.length > 0) {
     parts.push(`# The bindings below cover the whole organization. To limit discovery to one
-# folder, ${GCP_FOLDER_HINT}
+# folder, ${gcpFolderHint(customRole)}
 # (google_folder_iam_member with folder = "folders/<FOLDER_ID>").`);
   }
 
@@ -730,7 +731,7 @@ export function generateGcpGuide(selectedFeatureIds) {
   // Org-level bindings
   if (orgRoles.length > 0) {
     const roleNames = orgRoles.map(r => `"${r.role}"`).join(', ');
-    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the following roles: ${roleNames}. This covers the whole organization. To limit discovery to one folder, ${GCP_FOLDER_HINT}.`);
+    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the following roles: ${roleNames}. This covers the whole organization. To limit discovery to one folder, ${gcpFolderHint(customRole)}.`);
     stepNum++;
   }
 
@@ -761,8 +762,13 @@ export function generateGcpGuide(selectedFeatureIds) {
   stepNum++;
 
   // Asset types this role cannot read must be excluded from discovery
-  if (selectedFeatureIds.includes('assetDiscovery') && !selectedFeatureIds.includes('internalRanges')) {
-    steps.push(`${stepNum}. In the discovery configuration, open Discovery Scope > Manage and exclude Internal Ranges: the role above does not grant the networkconnectivity.internalRanges permissions.`);
+  const granted = getGcpCustomPermissions(selectedFeatureIds);
+  const excluded = [];
+  if (!granted.some(p => p.startsWith('container.'))) excluded.push('Kubernetes');
+  if (!granted.some(p => p.startsWith('networkconnectivity.internalRanges.'))) excluded.push('Internal Ranges');
+  const runsAssetInventory = selectedFeatureIds.some(id => GCP_FEATURES[id]?.product === 'assetInsight');
+  if (runsAssetInventory && excluded.length > 0) {
+    steps.push(`${stepNum}. In the discovery configuration, open Discovery Scope > Manage and exclude ${excluded.join(' and ')}: the permissions granted above do not cover these asset types.`);
     stepNum++;
   }
 

@@ -957,7 +957,7 @@ export function generateAwsGuide(selectedFeatureIds) {
       stepNum++;
       steps.push(`${stepNum}. Configure every account role ARN in the Infoblox Portal under cloud provider settings.`);
       stepNum++;
-      steps.push(`${stepNum}. Optional, parent (management) account only: if you use "Auto-Discover Multiple" in the Infoblox Portal, so that Infoblox discovers the sub-accounts automatically instead of you entering every account role ARN, also attach the AWS managed policy "AWSOrganizationsReadOnlyAccess" to the role in the parent account. Infoblox also requires a delegation policy at the AWS Organizations level that specifies the parent account.`);
+      steps.push(`${stepNum}. Optional, parent (management) account only: if you use "Auto-Discover Multiple" in the Infoblox Portal, so that Infoblox discovers the sub-accounts automatically instead of you entering every account role ARN, also attach the AWS managed policy "AWSOrganizationsReadOnlyAccess" to the role in the parent account. Only if the account you discover from is a member account, not the AWS management account: the management account must also grant it access with an AWS Organizations delegation (resource) policy.`);
       stepNum++;
     } else {
       steps.push(`${stepNum}. Copy the role ARN and configure it in the Infoblox Portal under cloud provider settings.`);

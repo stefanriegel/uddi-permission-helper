@@ -512,11 +512,26 @@ describe('generateGcpGuide', () => {
     assert.ok(!generateGcpGuide(ALL_IDS).includes('for the service account shown in the portal'));
   });
 
-  it('tells to exclude Internal Ranges only when asset discovery lacks their permissions', () => {
-    const step = 'exclude Internal Ranges';
-    assert.ok(generateGcpGuide(['assetDiscovery']).includes(step));
-    assert.ok(!generateGcpGuide(['assetDiscovery', 'internalRanges']).includes(step));
-    assert.ok(!generateGcpGuide(['dnsReadOnly']).includes(step));
+  it('tells to exclude the asset types an asset inventory selection has no permissions for', () => {
+    const excluded = ids => (generateGcpGuide(ids).match(/Manage and exclude ([^:]+):/) || [])[1];
+    assert.equal(excluded(['storageBuckets']), 'Kubernetes and Internal Ranges');
+    assert.equal(excluded(['monitoringStats']), 'Kubernetes and Internal Ranges');
+    assert.equal(excluded(['assetDiscovery']), 'Internal Ranges');
+    assert.equal(excluded(['storageBuckets', 'internalRanges']), 'Kubernetes');
+    assert.equal(excluded(['assetDiscovery', 'internalRanges']), undefined);
+    assert.equal(excluded(['dnsReadOnly']), undefined);
+    assert.equal(excluded(['cloudForwardingInbound', 'cloudForwardingOutbound']), undefined);
+  });
+
+  it('mentions the custom role in the folder hint only when the selection has one', () => {
+    const render = ids => [generateGcpPolicy(ids), generateGcpTerraform(ids), generateGcpGuide(ids)];
+    for (const text of render(['multiProjectOrg'])) {
+      assert.ok(text.includes('grant roles/resourcemanager.folderViewer on that folder'));
+      assert.ok(!text.includes('custom role'));
+    }
+    for (const text of render(['multiProjectOrg', 'storageBuckets'])) {
+      assert.ok(text.includes('grant roles/resourcemanager.folderViewer and the custom role on that folder'));
+    }
   });
 
   it('includes Infoblox Portal configuration step', () => {
