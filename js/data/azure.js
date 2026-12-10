@@ -2,12 +2,13 @@
  * Azure permission data for UDDI Permission Scope Helper.
  *
  * Feature categories with built-in role assignments and/or custom role
- * definitions, Terraform HCL templates, setup guides, and per-role/permission
- * rationale strings. All data sourced from the Infoblox Universal DDI Admin Guide.
+ * definitions and per-role/permission rationale strings. All data sourced from
+ * the Infoblox Universal DDI Admin Guide.
  *
  * Azure uses a role-based model:
  * - Discovery/asset features (network, compute, storage, monitoring) use the
- *   built-in **Reader** role which grants read-only access to view all resources.
+ *   custom role **Cloud Inventory Viewer - Detailed** from the Infoblox
+ *   "Discovery Sync Policy file for a single or multi-subscription sync" page.
  * - DNS sync uses built-in **DNS Zone Contributor** / **Private DNS Zone
  *   Contributor** for write access, plus Reader for read access, and a custom
  *   role for resource group management.
@@ -15,37 +16,67 @@
  *   forwarding ruleset permissions.
  */
 
-const readerTerraform = `data "azurerm_subscription" "current" {}
+// Infoblox documents one action list for discovery and no mapping of actions to
+// asset types, so every discovery feature shares this role with the full list.
+const cloudInventoryViewerRole = {
+  name: 'Cloud Inventory Viewer - Detailed',
+  description: 'Infoblox Universal DDI - Read-only view of Azure compute, network, storage and monitoring resources for asset discovery',
+  permissions: [
+    'Microsoft.Resources/subscriptions/read',
+    'Microsoft.Resources/subscriptions/resourceGroups/read',
+    'Microsoft.Compute/virtualMachines/read',
+    'Microsoft.Compute/virtualMachineScaleSets/read',
+    'Microsoft.Compute/disks/read',
+    'Microsoft.Network/virtualNetworks/read',
+    'Microsoft.Network/virtualNetworks/subnets/read',
+    'Microsoft.Network/networkInterfaces/read',
+    'Microsoft.Network/networkInterfaces/ipConfigurations/read',
+    'Microsoft.Network/networkSecurityGroups/read',
+    'Microsoft.Network/publicIPAddresses/read',
+    'Microsoft.Network/routeTables/read',
+    'Microsoft.Network/loadBalancers/read',
+    'Microsoft.Network/applicationGateways/read',
+    'Microsoft.Network/azureFirewalls/read',
+    'Microsoft.Network/natGateways/read',
+    'Microsoft.Network/privateEndpoints/read',
+    'Microsoft.Network/privateLinkServices/read',
+    'Microsoft.Network/virtualNetworkGateways/read',
+    'Microsoft.Network/connections/read',
+    'Microsoft.Network/virtualHubs/read',
+    'Microsoft.Network/virtualWans/read',
+    'Microsoft.Network/vpnGateways/read',
+    'Microsoft.Network/networkWatchers/read',
+    'Microsoft.Network/networkWatchers/flowLogs/read',
+    'Microsoft.Storage/storageAccounts/read',
+    'Microsoft.Storage/storageAccounts/blobServices/containers/read',
+    'Microsoft.Management/managementGroups/read',
+    'Microsoft.Insights/metrics/read',
+    'Microsoft.Resources/tenants/read',
+    'Microsoft.Network/trafficManagerProfiles/read'
+  ],
+  scope: 'subscription'
+};
 
-data "azurerm_role_definition" "reader" {
-  name  = "Reader"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_reader" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.reader.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}`;
-
-const readerSetupGuide = `1. Navigate to Subscriptions > your subscription > Access control (IAM).
-2. Click "Add role assignment" and select the "Reader" built-in role.
-3. Assign it to the Infoblox Universal DDI service principal.
-4. The Reader role grants read-only access to view all resources in the subscription.`;
+const resourceGroupManagementRole = {
+  name: 'Infoblox UDDI - Resource Group Management',
+  description: 'Infoblox Universal DDI - Create and delete resource groups for DNS zone management',
+  permissions: [
+    'Microsoft.Resources/subscriptions/resourceGroups/write',
+    'Microsoft.Resources/subscriptions/resourceGroups/delete'
+  ],
+  scope: 'subscription'
+};
 
 const vnetNetworkDiscovery = {
   id: 'vnetNetworkDiscovery',
   product: 'assetInsight',
   name: 'VNet / Network Discovery',
   question: 'Discover VNets, subnets, network topology?',
-  roles: [
-    { name: 'Reader', builtIn: true, scope: 'subscription' }
-  ],
+  roles: [],
+  customRole: cloudInventoryViewerRole,
   rationale: {
-    'Reader': 'Grants read-only access to view all resources — covers VNets, subnets, NICs, public IPs, NSGs, route tables, and all other network resource types'
-  },
-  terraform: readerTerraform,
-  setupGuide: readerSetupGuide
+    'Cloud Inventory Viewer - Detailed': 'Read-only discovery role documented by Infoblox — covers VNets, subnets, NICs, public IPs, NSGs, route tables, and other network resource types'
+  }
 };
 
 const computeDiscovery = {
@@ -53,14 +84,11 @@ const computeDiscovery = {
   product: 'assetInsight',
   name: 'Compute Discovery',
   question: 'VMs, disks, VM Scale Sets?',
-  roles: [
-    { name: 'Reader', builtIn: true, scope: 'subscription' }
-  ],
+  roles: [],
+  customRole: cloudInventoryViewerRole,
   rationale: {
-    'Reader': 'Grants read-only access to view all resources — covers VMs, VM Scale Sets, managed disks, and compute configurations'
-  },
-  terraform: readerTerraform,
-  setupGuide: readerSetupGuide
+    'Cloud Inventory Viewer - Detailed': 'Read-only discovery role documented by Infoblox — covers VMs, VM Scale Sets, and managed disks'
+  }
 };
 
 const storageDiscovery = {
@@ -68,14 +96,11 @@ const storageDiscovery = {
   product: 'assetInsight',
   name: 'Storage Discovery',
   question: 'Discover storage accounts and containers?',
-  roles: [
-    { name: 'Reader', builtIn: true, scope: 'subscription' }
-  ],
+  roles: [],
+  customRole: cloudInventoryViewerRole,
   rationale: {
-    'Reader': 'Grants read-only access to view all resources — covers storage accounts and blob containers'
-  },
-  terraform: readerTerraform,
-  setupGuide: readerSetupGuide
+    'Cloud Inventory Viewer - Detailed': 'Read-only discovery role documented by Infoblox — covers storage accounts and blob containers'
+  }
 };
 
 const azureMonitoringStats = {
@@ -83,14 +108,11 @@ const azureMonitoringStats = {
   product: 'assetInsight',
   name: 'Monitoring Stats',
   question: 'Discover VM monitoring metrics?',
-  roles: [
-    { name: 'Reader', builtIn: true, scope: 'subscription' }
-  ],
+  roles: [],
+  customRole: cloudInventoryViewerRole,
   rationale: {
-    'Reader': 'Grants read-only access to view all resources — covers monitoring metrics and resource health data'
-  },
-  terraform: readerTerraform,
-  setupGuide: readerSetupGuide
+    'Cloud Inventory Viewer - Detailed': 'Read-only discovery role documented by Infoblox — covers monitoring metrics'
+  }
 };
 
 const publicDnsReadOnly = {
@@ -104,12 +126,7 @@ const publicDnsReadOnly = {
   ],
   rationale: {
     'Reader': 'Grants read-only access to view all resources — covers public and private DNS zones and record sets'
-  },
-  terraform: readerTerraform,
-  setupGuide: `1. Navigate to Subscriptions > your subscription > Access control (IAM).
-2. Click "Add role assignment" and select the "Reader" built-in role.
-3. Assign it to the Infoblox Universal DDI service principal.
-4. The Reader role grants read-only access to all DNS zones and records in the subscription.`
+  }
 };
 
 const publicDnsReadWrite = {
@@ -122,73 +139,13 @@ const publicDnsReadWrite = {
     { name: 'Reader', builtIn: true, scope: 'subscription' },
     { name: 'DNS Zone Contributor', builtIn: true, scope: 'subscription' }
   ],
-  customRole: {
-    name: 'Infoblox UDDI - Resource Group Management',
-    permissions: [
-      'Microsoft.Resources/subscriptions/resourceGroups/write',
-      'Microsoft.Resources/subscriptions/resourceGroups/delete'
-    ],
-    scope: 'subscription'
-  },
+  customRole: resourceGroupManagementRole,
   rationale: {
     'Reader': 'Grants read-only access to view all resources — covers discovery of existing DNS zones and records',
     'DNS Zone Contributor': 'Create, update, and delete public DNS zones and records for bidirectional sync',
     'Microsoft.Resources/subscriptions/resourceGroups/write': 'Create resource groups for DNS zone management',
     'Microsoft.Resources/subscriptions/resourceGroups/delete': 'Delete resource groups during DNS zone cleanup'
-  },
-  terraform: `data "azurerm_subscription" "current" {}
-
-data "azurerm_role_definition" "reader" {
-  name  = "Reader"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_reader" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.reader.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}
-
-data "azurerm_role_definition" "dns_zone_contributor" {
-  name  = "DNS Zone Contributor"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_dns_zone_contributor" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.dns_zone_contributor.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}
-
-resource "azurerm_role_definition" "infoblox_uddi_resource_group_mgmt" {
-  name        = "Infoblox UDDI - Resource Group Management"
-  scope       = data.azurerm_subscription.current.id
-  description = "Infoblox Universal DDI - Resource group write and delete for DNS zone management"
-
-  permissions {
-    actions = [
-      "Microsoft.Resources/subscriptions/resourceGroups/write",
-      "Microsoft.Resources/subscriptions/resourceGroups/delete"
-    ]
-    not_actions = []
   }
-
-  assignable_scopes = [
-    data.azurerm_subscription.current.id
-  ]
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_resource_group_mgmt" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = azurerm_role_definition.infoblox_uddi_resource_group_mgmt.role_definition_resource_id
-  principal_id       = var.infoblox_service_principal_id
-}`,
-  setupGuide: `1. Navigate to Subscriptions > your subscription > Access control (IAM).
-2. Click "Add role assignment" and assign the "Reader" built-in role to the service principal.
-3. Click "Add role assignment" again and assign the "DNS Zone Contributor" built-in role to the same service principal.
-4. Create a custom role named "Infoblox UDDI - Resource Group Management" with 2 permissions: Microsoft.Resources/subscriptions/resourceGroups/write and Microsoft.Resources/subscriptions/resourceGroups/delete.
-5. Assign the custom role to the service principal.
-6. Reader provides discovery of existing zones; DNS Zone Contributor enables creating, updating, and deleting DNS zones and records; the custom role allows resource group management.`
 };
 
 const privateDns = {
@@ -200,73 +157,13 @@ const privateDns = {
     { name: 'Reader', builtIn: true, scope: 'subscription' },
     { name: 'Private DNS Zone Contributor', builtIn: true, scope: 'subscription' }
   ],
-  customRole: {
-    name: 'Infoblox UDDI - Resource Group Management',
-    permissions: [
-      'Microsoft.Resources/subscriptions/resourceGroups/write',
-      'Microsoft.Resources/subscriptions/resourceGroups/delete'
-    ],
-    scope: 'subscription'
-  },
+  customRole: resourceGroupManagementRole,
   rationale: {
     'Reader': 'Grants read-only access to view all resources — covers discovery of private DNS zones and records',
     'Private DNS Zone Contributor': 'Write access to private DNS zones and records for bidirectional sync',
     'Microsoft.Resources/subscriptions/resourceGroups/write': 'Create resource groups for DNS zone management',
     'Microsoft.Resources/subscriptions/resourceGroups/delete': 'Delete resource groups during DNS zone cleanup'
-  },
-  terraform: `data "azurerm_subscription" "current" {}
-
-data "azurerm_role_definition" "reader" {
-  name  = "Reader"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_reader" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.reader.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}
-
-data "azurerm_role_definition" "private_dns_zone_contributor" {
-  name  = "Private DNS Zone Contributor"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_private_dns_zone_contributor" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.private_dns_zone_contributor.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}
-
-resource "azurerm_role_definition" "infoblox_uddi_resource_group_mgmt" {
-  name        = "Infoblox UDDI - Resource Group Management"
-  scope       = data.azurerm_subscription.current.id
-  description = "Infoblox Universal DDI - Resource group write and delete for DNS zone management"
-
-  permissions {
-    actions = [
-      "Microsoft.Resources/subscriptions/resourceGroups/write",
-      "Microsoft.Resources/subscriptions/resourceGroups/delete"
-    ]
-    not_actions = []
   }
-
-  assignable_scopes = [
-    data.azurerm_subscription.current.id
-  ]
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_resource_group_mgmt" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = azurerm_role_definition.infoblox_uddi_resource_group_mgmt.role_definition_resource_id
-  principal_id       = var.infoblox_service_principal_id
-}`,
-  setupGuide: `1. Navigate to Subscriptions > your subscription > Access control (IAM).
-2. Click "Add role assignment" and assign the "Reader" built-in role to the service principal.
-3. Click "Add role assignment" again and assign the "Private DNS Zone Contributor" built-in role to the same service principal.
-4. Create a custom role named "Infoblox UDDI - Resource Group Management" with 2 permissions: Microsoft.Resources/subscriptions/resourceGroups/write and Microsoft.Resources/subscriptions/resourceGroups/delete.
-5. Assign the custom role to the service principal.
-6. Reader provides discovery of private DNS zones; Private DNS Zone Contributor enables creating, updating, and deleting private DNS zones and records; the custom role allows resource group management.`
 };
 
 const cloudForwardingDiscovery = {
@@ -278,6 +175,7 @@ const cloudForwardingDiscovery = {
   roles: [],
   customRole: {
     name: 'Infoblox UDDI - DNS Resolver Discovery',
+    description: 'Infoblox Universal DDI - Read-only access to DNS Private Resolvers and forwarding rulesets',
     permissions: [
       'Microsoft.Network/dnsResolvers/read',
       'Microsoft.Network/dnsResolvers/inboundEndpoints/read',
@@ -295,66 +193,7 @@ const cloudForwardingDiscovery = {
     'Microsoft.Network/dnsForwardingRulesets/read': 'List and read DNS forwarding rulesets',
     'Microsoft.Network/dnsForwardingRulesets/forwardingRules/read': 'Read individual forwarding rules',
     'Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read': 'Read VNet links associated with forwarding rulesets'
-  },
-  terraform: `data "azurerm_subscription" "current" {}
-
-resource "azurerm_role_definition" "infoblox_uddi_dns_resolver_discovery" {
-  name        = "Infoblox UDDI - DNS Resolver Discovery"
-  scope       = data.azurerm_subscription.current.id
-  description = "Infoblox Universal DDI - Read-only access to DNS Private Resolvers and forwarding rulesets"
-
-  permissions {
-    actions = [
-      "Microsoft.Network/dnsResolvers/read",
-      "Microsoft.Network/dnsResolvers/inboundEndpoints/read",
-      "Microsoft.Network/dnsResolvers/outboundEndpoints/read",
-      "Microsoft.Network/dnsForwardingRulesets/read",
-      "Microsoft.Network/dnsForwardingRulesets/forwardingRules/read",
-      "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read"
-    ]
-    not_actions = []
   }
-
-  assignable_scopes = [
-    data.azurerm_subscription.current.id
-  ]
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_dns_resolver_discovery" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = azurerm_role_definition.infoblox_uddi_dns_resolver_discovery.role_definition_resource_id
-  principal_id       = var.infoblox_service_principal_id
-}`,
-  setupGuide: `1. Navigate to Subscriptions > your subscription > Access control (IAM) > Roles.
-2. Click "Add custom role" and name it "Infoblox UDDI - DNS Resolver Discovery".
-3. Under Permissions, click "Add permissions" and add the following actions:
-   - Microsoft.Network/dnsResolvers/read
-   - Microsoft.Network/dnsResolvers/inboundEndpoints/read
-   - Microsoft.Network/dnsResolvers/outboundEndpoints/read
-   - Microsoft.Network/dnsForwardingRulesets/read
-   - Microsoft.Network/dnsForwardingRulesets/forwardingRules/read
-   - Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read
-4. Set the assignable scope to the target subscription.
-5. Create the custom role.
-6. Go back to Access control (IAM) > Add role assignment.
-7. Select the "Infoblox UDDI - DNS Resolver Discovery" custom role.
-8. Assign it to the Infoblox Universal DDI service principal.
-
-Alternatively, use Azure CLI:
-az role definition create --role-definition '{
-  "Name": "Infoblox UDDI - DNS Resolver Discovery",
-  "Actions": [
-    "Microsoft.Network/dnsResolvers/read",
-    "Microsoft.Network/dnsResolvers/inboundEndpoints/read",
-    "Microsoft.Network/dnsResolvers/outboundEndpoints/read",
-    "Microsoft.Network/dnsForwardingRulesets/read",
-    "Microsoft.Network/dnsForwardingRulesets/forwardingRules/read",
-    "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read"
-  ],
-  "AssignableScopes": ["/subscriptions/<SUBSCRIPTION_ID>"]
-}'
-
-az role assignment create --assignee <SP_ID> --role "Infoblox UDDI - DNS Resolver Discovery" --scope /subscriptions/<SUBSCRIPTION_ID>`
 };
 
 const cloudForwardingFull = {
@@ -366,6 +205,7 @@ const cloudForwardingFull = {
   roles: [],
   customRole: {
     name: 'Infoblox UDDI - DNS Resolver Full Management',
+    description: 'Infoblox Universal DDI - Full management of DNS Private Resolvers, forwarding rulesets, and VNet links',
     permissions: [
       'Microsoft.Network/dnsResolvers/read',
       'Microsoft.Network/dnsResolvers/write',
@@ -413,99 +253,7 @@ const cloudForwardingFull = {
     'Microsoft.Network/virtualNetworks/listDnsResolvers/action': 'List DNS resolvers associated with virtual networks',
     'Microsoft.Network/virtualNetworks/subnets/read': 'Read subnet configurations for resolver endpoint placement',
     'Microsoft.Network/virtualNetworks/subnets/join/action': 'Join resolver endpoints to virtual network subnets'
-  },
-  terraform: `data "azurerm_subscription" "current" {}
-
-resource "azurerm_role_definition" "infoblox_uddi_dns_resolver_full" {
-  name        = "Infoblox UDDI - DNS Resolver Full Management"
-  scope       = data.azurerm_subscription.current.id
-  description = "Infoblox Universal DDI - Full management of DNS Private Resolvers, forwarding rulesets, and VNet links"
-
-  permissions {
-    actions = [
-      "Microsoft.Network/dnsResolvers/read",
-      "Microsoft.Network/dnsResolvers/write",
-      "Microsoft.Network/dnsResolvers/delete",
-      "Microsoft.Network/dnsResolvers/outboundEndpoints/read",
-      "Microsoft.Network/dnsResolvers/outboundEndpoints/write",
-      "Microsoft.Network/dnsResolvers/outboundEndpoints/delete",
-      "Microsoft.Network/dnsResolvers/outboundEndpoints/join/action",
-      "Microsoft.Network/dnsForwardingRulesets/read",
-      "Microsoft.Network/dnsForwardingRulesets/write",
-      "Microsoft.Network/dnsForwardingRulesets/delete",
-      "Microsoft.Network/dnsForwardingRulesets/join/action",
-      "Microsoft.Network/dnsForwardingRulesets/forwardingRules/read",
-      "Microsoft.Network/dnsForwardingRulesets/forwardingRules/write",
-      "Microsoft.Network/dnsForwardingRulesets/forwardingRules/delete",
-      "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read",
-      "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/write",
-      "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/delete",
-      "Microsoft.Network/virtualNetworks/read",
-      "Microsoft.Network/virtualNetworks/listDnsResolvers/action",
-      "Microsoft.Network/virtualNetworks/subnets/read",
-      "Microsoft.Network/virtualNetworks/subnets/join/action"
-    ]
-    not_actions = []
   }
-
-  assignable_scopes = [
-    data.azurerm_subscription.current.id
-  ]
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_dns_resolver_full" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = azurerm_role_definition.infoblox_uddi_dns_resolver_full.role_definition_resource_id
-  principal_id       = var.infoblox_service_principal_id
-}`,
-  setupGuide: `1. Navigate to Subscriptions > your subscription > Access control (IAM) > Roles.
-2. Click "Add custom role" and name it "Infoblox UDDI - DNS Resolver Full Management".
-3. Under Permissions, click "Add permissions" and add all 21 actions:
-   - Microsoft.Network/dnsResolvers/read, write, delete
-   - Microsoft.Network/dnsResolvers/outboundEndpoints/read, write, delete, join/action
-   - Microsoft.Network/dnsForwardingRulesets/read, write, delete, join/action
-   - Microsoft.Network/dnsForwardingRulesets/forwardingRules/read, write, delete
-   - Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read, write, delete
-   - Microsoft.Network/virtualNetworks/read
-   - Microsoft.Network/virtualNetworks/listDnsResolvers/action
-   - Microsoft.Network/virtualNetworks/subnets/read
-   - Microsoft.Network/virtualNetworks/subnets/join/action
-4. Set the assignable scope to the target subscription.
-5. Create the custom role.
-6. Go back to Access control (IAM) > Add role assignment.
-7. Select the "Infoblox UDDI - DNS Resolver Full Management" custom role.
-8. Assign it to the Infoblox Universal DDI service principal.
-
-Alternatively, use Azure CLI:
-az role definition create --role-definition '{
-  "Name": "Infoblox UDDI - DNS Resolver Full Management",
-  "Actions": [
-    "Microsoft.Network/dnsResolvers/read",
-    "Microsoft.Network/dnsResolvers/write",
-    "Microsoft.Network/dnsResolvers/delete",
-    "Microsoft.Network/dnsResolvers/outboundEndpoints/read",
-    "Microsoft.Network/dnsResolvers/outboundEndpoints/write",
-    "Microsoft.Network/dnsResolvers/outboundEndpoints/delete",
-    "Microsoft.Network/dnsResolvers/outboundEndpoints/join/action",
-    "Microsoft.Network/dnsForwardingRulesets/read",
-    "Microsoft.Network/dnsForwardingRulesets/write",
-    "Microsoft.Network/dnsForwardingRulesets/delete",
-    "Microsoft.Network/dnsForwardingRulesets/join/action",
-    "Microsoft.Network/dnsForwardingRulesets/forwardingRules/read",
-    "Microsoft.Network/dnsForwardingRulesets/forwardingRules/write",
-    "Microsoft.Network/dnsForwardingRulesets/forwardingRules/delete",
-    "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/read",
-    "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/write",
-    "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks/delete",
-    "Microsoft.Network/virtualNetworks/read",
-    "Microsoft.Network/virtualNetworks/listDnsResolvers/action",
-    "Microsoft.Network/virtualNetworks/subnets/read",
-    "Microsoft.Network/virtualNetworks/subnets/join/action"
-  ],
-  "AssignableScopes": ["/subscriptions/<SUBSCRIPTION_ID>"]
-}'
-
-az role assignment create --assignee <SP_ID> --role "Infoblox UDDI - DNS Resolver Full Management" --scope /subscriptions/<SUBSCRIPTION_ID>`
 };
 
 const multiSubscription = {
@@ -517,56 +265,19 @@ const multiSubscription = {
   roles: [],
   rationale: {
     'Management Group Scope': 'Assigning roles at management group level grants access to all subscriptions within that group'
-  },
-  terraform: `# Multi-subscription: Assign roles at management group scope instead of subscription scope.
-# This grants access to all subscriptions within the management group.
-
-data "azurerm_management_group" "target" {
-  name = var.management_group_name
-}
-
-# Example: Assign Reader role at management group scope
-data "azurerm_role_definition" "reader" {
-  name  = "Reader"
-  scope = data.azurerm_management_group.target.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_reader_mg" {
-  scope              = data.azurerm_management_group.target.id
-  role_definition_id = data.azurerm_role_definition.reader.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
-}
-
-# Repeat for additional roles (DNS Zone Contributor, Private DNS Zone Contributor, etc.)
-# by changing the role definition data source and assignment resource name.`,
-  setupGuide: `Multi-subscription discovery can be configured in two ways:
-
-Option 1: Per-subscription assignment
-1. Repeat the role assignments (Reader, DNS Zone Contributor, etc.) in each subscription individually.
-2. Navigate to each subscription's Access control (IAM) and add the required roles.
-
-Option 2: Management group scope (recommended for many subscriptions)
-1. Navigate to Management groups in the Azure Portal.
-2. Select the management group that contains your target subscriptions.
-3. Go to Access control (IAM) > Add role assignment.
-4. Assign the required roles (Reader, DNS Zone Contributor, etc.) to the Infoblox Universal DDI service principal at the management group scope.
-5. This grants access to all subscriptions within the management group.
-
-Azure CLI example (management group scope):
-az role assignment create --assignee <SP_ID> --role "Reader" --scope /providers/Microsoft.Management/managementGroups/<MG_ID>
-az role assignment create --assignee <SP_ID> --role "DNS Zone Contributor" --scope /providers/Microsoft.Management/managementGroups/<MG_ID>`
+  }
 };
 
 /**
  * All Azure feature categories for the UDDI Permission Scope Helper.
  *
- * Keys are feature IDs, values contain roles (built-in), customRole (for DNS write
- * and Cloud Forwarding features), terraform HCL, setupGuide text, and per-role/permission
- * rationale. Discovery/asset features use the built-in Reader role. DNS sync features
- * combine Reader with DNS Zone Contributor or Private DNS Zone Contributor plus a custom
- * role for resource group management. Cloud Forwarding uses custom roles for DNS
- * Private Resolver permissions. Multi-Subscription provides guidance for management
- * group scope assignments.
+ * Keys are feature IDs, values contain roles (built-in), customRole and
+ * per-role/permission rationale. Discovery/asset features share the custom role
+ * Cloud Inventory Viewer - Detailed. DNS sync features combine Reader with DNS
+ * Zone Contributor or Private DNS Zone Contributor plus a custom role for
+ * resource group management. Cloud Forwarding uses custom roles for DNS Private
+ * Resolver permissions. Multi-Subscription moves every role and assignment of
+ * the other selected features to management group scope.
  */
 export const AZURE_FEATURES = {
   vnetNetworkDiscovery,
@@ -581,13 +292,16 @@ export const AZURE_FEATURES = {
   multiSubscription
 };
 
+const SUBSCRIPTION_SCOPE = '/subscriptions/<SUBSCRIPTION_ID>';
+const MANAGEMENT_GROUP_SCOPE = '/providers/Microsoft.Management/managementGroups/<MANAGEMENT_GROUP_ID>';
+
 /**
  * Merge and deduplicate built-in roles from selected Azure feature IDs.
  *
  * Collects all roles[] entries from selected features, deduplicates by role
  * name, and returns an array of unique { name, builtIn, scope } objects.
- * Features with empty roles (cloud forwarding, multi-subscription) contribute
- * nothing to the result.
+ * Features with empty roles (discovery, cloud forwarding, multi-subscription)
+ * contribute nothing to the result.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AZURE_FEATURES
  * @returns {Array<{name: string, builtIn: boolean, scope: string}>} Deduplicated roles
@@ -611,11 +325,12 @@ export function getAzureRoles(selectedFeatureIds) {
  * Collect and deduplicate custom roles from selected Azure feature IDs.
  *
  * Multiple features may share the same custom role object (e.g. Resource Group
- * Management is shared by Public DNS Read-Write and Private DNS). This
- * function deduplicates by custom role name.
+ * Management is shared by Public DNS Read-Write and Private DNS, Cloud Inventory
+ * Viewer - Detailed by all discovery features). This function deduplicates by
+ * custom role name.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AZURE_FEATURES
- * @returns {Array<{name: string, permissions: string[], scope: string}>} Deduplicated custom roles
+ * @returns {Array<{name: string, description: string, permissions: string[], scope: string}>} Deduplicated custom roles
  */
 export function getAzureCustomRoles(selectedFeatureIds) {
   const seen = new Map();
@@ -633,55 +348,68 @@ export function getAzureCustomRoles(selectedFeatureIds) {
 /**
  * Generate Azure CLI commands for role assignments and custom role definitions.
  *
- * Produces `az role assignment create` commands for deduplicated built-in roles,
- * custom role JSON + `az role definition create` for cloud forwarding features,
- * and management group guidance for multi-subscription.
+ * Creates the service principal first, then produces `az role assignment create`
+ * commands for deduplicated built-in roles and custom role JSON +
+ * `az role definition create` for custom roles. With multiSubscription selected,
+ * every scope and AssignableScopes entry is the management group.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AZURE_FEATURES
  * @returns {string} Azure CLI commands string
  */
 export function generateAzurePolicy(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
+  const customRoles = getAzureCustomRoles(selectedFeatureIds);
+
+  if (roles.length === 0 && customRoles.length === 0) {
+    return '';
+  }
+
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+  const scope = hasMultiSub ? MANAGEMENT_GROUP_SCOPE : SUBSCRIPTION_SCOPE;
   const parts = [];
+
+  // Service principal — must exist before any role assignment
+  parts.push(`# Service principal for the application shown in the Infoblox Portal
+# (Type of Access "Client ID + Tenant ID", no client secret needed).
+# With your own app registration (static credentials) use its application (client) ID;
+# if you registered it in the Azure Portal, its service principal already exists: skip this command.
+az ad sp create --id "<APPLICATION_ID>"`);
+
+  parts.push(`# Role assignments need the object ID of the service principal, not the application (client) ID.
+SP_OBJECT_ID=$(az ad sp show --id "<APPLICATION_ID>" --query id --output tsv)`);
+
+  if (hasMultiSub) {
+    parts.push(`# Multi-Subscription: roles are created and assigned at management group scope
+# and are inherited by all subscriptions within the management group.`);
+  }
 
   // Built-in role assignments
   for (const role of roles) {
     parts.push(`az role assignment create \\
-  --assignee "<SERVICE_PRINCIPAL_ID>" \\
+  --assignee-object-id "$SP_OBJECT_ID" \\
+  --assignee-principal-type ServicePrincipal \\
   --role "${role.name}" \\
-  --scope "/subscriptions/<SUBSCRIPTION_ID>"`);
+  --scope "${scope}"`);
   }
 
-  // Custom roles (Discovery Reader, Cloud Forwarding, etc.) — deduplicated
-  const seenCustomRoles = new Set();
-  for (const id of selectedFeatureIds) {
-    const feature = AZURE_FEATURES[id];
-    if (feature && feature.customRole && !seenCustomRoles.has(feature.customRole.name)) {
-      seenCustomRoles.add(feature.customRole.name);
-      const cr = feature.customRole;
-      const actionsJson = cr.permissions.map(p => `    "${p}"`).join(',\n');
-      parts.push(`# Custom Role: ${cr.name}
+  // Custom roles (Cloud Inventory Viewer, Resource Group Management, Cloud Forwarding) — deduplicated
+  for (const cr of customRoles) {
+    const actionsJson = cr.permissions.map(p => `    "${p}"`).join(',\n');
+    parts.push(`# Custom Role: ${cr.name}
 az role definition create --role-definition '{
   "Name": "${cr.name}",
-  "Description": "Infoblox Universal DDI custom role",
+  "Description": "${cr.description}",
   "Actions": [
 ${actionsJson}
   ],
-  "AssignableScopes": ["/subscriptions/<SUBSCRIPTION_ID>"]
+  "AssignableScopes": ["${scope}"]
 }'
 
 az role assignment create \\
-  --assignee "<SERVICE_PRINCIPAL_ID>" \\
+  --assignee-object-id "$SP_OBJECT_ID" \\
+  --assignee-principal-type ServicePrincipal \\
   --role "${cr.name}" \\
-  --scope "/subscriptions/<SUBSCRIPTION_ID>"`);
-    }
-  }
-
-  // Multi-subscription guidance
-  if (selectedFeatureIds.includes('multiSubscription')) {
-    parts.push(`# Multi-Subscription: Assign roles at management group scope instead of subscription scope.
-# Replace --scope with /providers/Microsoft.Management/managementGroups/<MANAGEMENT_GROUP_ID>
-# This grants access to all subscriptions within the management group.`);
+  --scope "${scope}"`);
   }
 
   return parts.join('\n\n');
@@ -690,55 +418,83 @@ az role assignment create \\
 /**
  * Generate Terraform HCL for Azure role assignments and custom role definitions.
  *
- * Produces azurerm_role_assignment blocks for deduplicated built-in roles,
- * azurerm_role_definition + azurerm_role_assignment for custom roles,
- * and management group scoped resources for multi-subscription.
+ * Produces a self-contained configuration: provider requirements, variables,
+ * azurerm_role_assignment blocks for deduplicated built-in roles and
+ * azurerm_role_definition + azurerm_role_assignment for custom roles. With
+ * multiSubscription selected, everything is scoped to the management group.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AZURE_FEATURES
  * @returns {string} Terraform HCL string
  */
 export function generateAzureTerraform(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
-  const hasCustomRoles = selectedFeatureIds.some(id => AZURE_FEATURES[id]?.customRole);
-  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+  const customRoles = getAzureCustomRoles(selectedFeatureIds);
 
-  if (roles.length === 0 && !hasCustomRoles && !hasMultiSub) {
+  if (roles.length === 0 && customRoles.length === 0) {
     return '';
   }
 
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+  const scope = hasMultiSub ? 'data.azurerm_management_group.target.id' : 'data.azurerm_subscription.current.id';
   const parts = [];
 
-  // Data sources
-  parts.push(`data "azurerm_subscription" "current" {}`);
+  parts.push(`terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 4.0"
+    }
+  }
+}
+
+provider "azurerm" {
+  features {}
+  subscription_id = var.subscription_id
+}
+
+variable "subscription_id" {
+  description = "ID of the Azure subscription ${hasMultiSub ? 'the provider authenticates against' : 'to grant Infoblox Universal DDI access to'}"
+  type        = string
+}
+
+variable "infoblox_service_principal_id" {
+  description = "Object ID of the service principal (enterprise application) used by Infoblox Universal DDI. Not the application (client) ID. Look it up with: az ad sp show --id <application ID> --query id --output tsv"
+  type        = string
+}`);
+
+  // Scope data source
+  if (hasMultiSub) {
+    parts.push(`variable "management_group_name" {
+  description = "Name (ID) of the management group that contains the subscriptions to discover"
+  type        = string
+}
+
+# Multi-Subscription: roles are created and assigned at management group scope
+data "azurerm_management_group" "target" {
+  name = var.management_group_name
+}`);
+  } else {
+    parts.push(`data "azurerm_subscription" "current" {}`);
+  }
 
   // Built-in role assignments
   for (const role of roles) {
     const resourceName = role.name.toLowerCase().replace(/\s+/g, '_');
-    parts.push(`data "azurerm_role_definition" "${resourceName}" {
-  name  = "${role.name}"
-  scope = data.azurerm_subscription.current.id
-}
-
-resource "azurerm_role_assignment" "infoblox_uddi_${resourceName}" {
-  scope              = data.azurerm_subscription.current.id
-  role_definition_id = data.azurerm_role_definition.${resourceName}.role_definition_id
-  principal_id       = var.infoblox_service_principal_id
+    parts.push(`resource "azurerm_role_assignment" "infoblox_uddi_${resourceName}" {
+  scope                = ${scope}
+  role_definition_name = "${role.name}"
+  principal_id         = var.infoblox_service_principal_id
 }`);
   }
 
-  // Custom role definitions (Discovery Reader, Cloud Forwarding, etc.) — deduplicated
-  const seenCustomRoles = new Set();
-  for (const id of selectedFeatureIds) {
-    const feature = AZURE_FEATURES[id];
-    if (feature && feature.customRole && !seenCustomRoles.has(feature.customRole.name)) {
-      seenCustomRoles.add(feature.customRole.name);
-      const cr = feature.customRole;
-      const resourceName = cr.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-      const actionsHcl = cr.permissions.map(p => `      "${p}"`).join(',\n');
-      parts.push(`resource "azurerm_role_definition" "${resourceName}" {
+  // Custom role definitions (Cloud Inventory Viewer, Resource Group Management, Cloud Forwarding) — deduplicated
+  for (const cr of customRoles) {
+    const resourceName = cr.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const actionsHcl = cr.permissions.map(p => `      "${p}"`).join(',\n');
+    parts.push(`resource "azurerm_role_definition" "${resourceName}" {
   name        = "${cr.name}"
-  scope       = data.azurerm_subscription.current.id
-  description = "Infoblox Universal DDI custom role"
+  scope       = ${scope}
+  description = "${cr.description}"
 
   permissions {
     actions = [
@@ -748,28 +504,15 @@ ${actionsHcl}
   }
 
   assignable_scopes = [
-    data.azurerm_subscription.current.id
+    ${scope}
   ]
 }
 
 resource "azurerm_role_assignment" "${resourceName}" {
-  scope              = data.azurerm_subscription.current.id
+  scope              = ${scope}
   role_definition_id = azurerm_role_definition.${resourceName}.role_definition_resource_id
   principal_id       = var.infoblox_service_principal_id
 }`);
-    }
-  }
-
-  // Multi-subscription: management group
-  if (hasMultiSub) {
-    parts.push(`# Multi-Subscription: Assign roles at management group scope
-data "azurerm_management_group" "target" {
-  name = var.management_group_name
-}
-
-# Assign roles at management group scope instead of subscription scope.
-# Repeat for each required role, replacing scope with:
-#   data.azurerm_management_group.target.id`);
   }
 
   return parts.join('\n\n');
@@ -787,58 +530,56 @@ data "azurerm_management_group" "target" {
  */
 export function generateAzureGuide(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
-  const hasCustomRoles = selectedFeatureIds.some(id => AZURE_FEATURES[id]?.customRole);
-  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+  const customRoles = getAzureCustomRoles(selectedFeatureIds);
 
-  if (roles.length === 0 && !hasCustomRoles && !hasMultiSub) {
+  if (roles.length === 0 && customRoles.length === 0) {
     return '';
   }
 
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+  const scopeName = hasMultiSub ? 'management group' : 'subscription';
   const steps = [];
   let stepNum = 1;
 
-  // Step 1: Service principal
-  steps.push(`${stepNum}. In Azure Portal, navigate to Microsoft Entra ID > App registrations and register a new application (or use an existing service principal) for Infoblox Universal DDI.`);
+  // Service principal: Infoblox-owned application (default) or own app registration
+  steps.push(`${stepNum}. In the Infoblox Portal, go to Integrations > Discovery > Cloud > Create > Azure and click Create Application. With Type of Access "Client ID + Tenant ID" (the default) the portal shows an Application ID and Application Name; no client secret is needed.`);
   stepNum++;
 
-  steps.push(`${stepNum}. Create a client secret under Certificates & secrets and note the Tenant ID, Client (Application) ID, and Client Secret.`);
+  steps.push(`${stepNum}. In Azure, create the service principal for that application: az ad sp create --id <application ID shown in the Infoblox Portal>`);
+  stepNum++;
+
+  steps.push(`${stepNum}. Alternative (static credentials): instead of steps 1-2, go to Microsoft Entra ID > App registrations > New registration in the Azure Portal, create a client secret under Certificates & secrets and note the Tenant ID, Client (Application) ID, and Client Secret.${hasMultiSub ? ' Infoblox documents multi-subscription discovery with static credentials.' : ''}`);
+  stepNum++;
+
+  if (hasMultiSub) {
+    steps.push(`${stepNum}. Navigate to Management groups > the management group that contains your subscriptions > Access control (IAM). Roles assigned here are inherited by all subscriptions within the management group.`);
+  } else {
+    steps.push(`${stepNum}. Navigate to Subscriptions > your subscription > Access control (IAM).`);
+  }
   stepNum++;
 
   // Built-in role assignments
-  if (roles.length > 0) {
-    steps.push(`${stepNum}. Navigate to Subscriptions > your subscription > Access control (IAM).`);
+  for (const role of roles) {
+    steps.push(`${stepNum}. Click "Add role assignment" and assign the "${role.name}" role to the service principal.`);
     stepNum++;
-
-    for (const role of roles) {
-      steps.push(`${stepNum}. Click "Add role assignment" and assign the "${role.name}" role to the service principal.`);
-      stepNum++;
-    }
   }
 
   // Custom role creation — deduplicated
-  const seenCustomRoles = new Set();
-  for (const id of selectedFeatureIds) {
-    const feature = AZURE_FEATURES[id];
-    if (feature && feature.customRole && !seenCustomRoles.has(feature.customRole.name)) {
-      seenCustomRoles.add(feature.customRole.name);
-      const cr = feature.customRole;
-      steps.push(`${stepNum}. Create a custom role named "${cr.name}" with ${cr.permissions.length} permissions (see policy output for the full list).`);
-      stepNum++;
-      steps.push(`${stepNum}. Assign the custom role "${cr.name}" to the service principal.`);
-      stepNum++;
-    }
+  for (const cr of customRoles) {
+    steps.push(`${stepNum}. Create a custom role named "${cr.name}" with ${cr.permissions.length} permissions (see policy output for the full list) and the ${scopeName} as assignable scope.`);
+    stepNum++;
+    steps.push(`${stepNum}. Assign the custom role "${cr.name}" to the service principal.`);
+    stepNum++;
   }
 
-  // Multi-subscription guidance
+  // Multi-subscription: documented alternative
   if (hasMultiSub) {
-    steps.push(`${stepNum}. For multi-subscription access, assign roles at the management group scope instead of individual subscriptions.`);
-    stepNum++;
-    steps.push(`${stepNum}. Navigate to Management groups > select the target group > Access control (IAM) and add the required role assignments.`);
+    steps.push(`${stepNum}. Alternative documented by Infoblox: instead of the management group, repeat the role assignments in every subscription to be discovered (custom roles then need those subscriptions as assignable scopes).`);
     stepNum++;
   }
 
   // Final step: Infoblox Portal
-  steps.push(`${stepNum}. Configure the Azure connection credentials (Tenant ID, Client ID, Client Secret) in the Infoblox Portal.`);
+  steps.push(`${stepNum}. In the Infoblox Portal, finish the discovery configuration under Integrations > Discovery > Cloud: enter the Tenant ID and Subscription ID (Client ID + Tenant ID), or with static credentials first create the credential under Configure > Administration > Credentials > Create > Microsoft Azure (Tenant ID, Client ID, Client Secret) and select it.`);
 
   return steps.join('\n');
 }

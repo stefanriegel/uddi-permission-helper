@@ -15,6 +15,35 @@ import {
   generateGcpTerraform,
   generateGcpGuide
 } from '../js/data/gcp.js';
+import { buildGcpPolicySummary, buildAnnotatedGcpCli } from '../js/output.js';
+
+const ALL_IDS = Object.keys(GCP_FEATURES);
+const SELECTIONS = [
+  ALL_IDS,
+  ALL_IDS.filter(id => id !== 'multiProjectOrg'),
+  ['multiProjectOrg'],
+  ['multiProjectOrg', 'assetDiscovery'],
+  ['storageBuckets'],
+  ['dnsReadWrite']
+];
+
+/** Permissions inside every custom role block of a Terraform string. */
+function terraformPermissions(terraform) {
+  const perms = [];
+  for (const block of terraform.matchAll(/permissions = \[([^\]]*)\]/g)) {
+    perms.push(...[...block[1].matchAll(/"([^"]+)"/g)].map(m => m[1]));
+  }
+  return perms.sort();
+}
+
+/** Permissions of every `gcloud iam roles create` command in a CLI string. */
+function gcloudPermissions(cli) {
+  const perms = [];
+  for (const m of cli.matchAll(/--permissions="([^"]+)"/g)) {
+    perms.push(...m[1].split(','));
+  }
+  return perms.sort();
+}
 
 // --- getGcpRoles ---
 
@@ -76,12 +105,10 @@ describe('getGcpCustomPermissions', () => {
     assert.deepStrictEqual(result, []);
   });
 
-  it('returns exactly 3 permissions for storageBuckets', () => {
+  it('returns exactly 2 permissions for storageBuckets (no object listing)', () => {
     const result = getGcpCustomPermissions(['storageBuckets']);
-    assert.equal(result.length, 3);
-    assert.ok(result.includes('storage.buckets.getIamPolicy'));
-    assert.ok(result.includes('storage.buckets.list'));
-    assert.ok(result.includes('storage.objects.list'));
+    assert.deepStrictEqual(result, ['storage.buckets.getIamPolicy', 'storage.buckets.list']);
+    assert.ok(!getGcpCustomPermissions(ALL_IDS).includes('storage.objects.list'));
   });
 
   it('returns exactly 10 permissions for cloudForwardingInbound', () => {
@@ -109,16 +136,18 @@ describe('getGcpCustomPermissions', () => {
     assert.equal(result.length, 13);
   });
 
-  it('returns exactly 7 permissions for dnsReadOnly', () => {
+  it('returns exactly 9 permissions for dnsReadOnly, including inbound discovery', () => {
     const result = getGcpCustomPermissions(['dnsReadOnly']);
-    assert.equal(result.length, 7);
+    assert.equal(result.length, 9);
+    assert.ok(result.includes('dns.policies.get'));
+    assert.ok(result.includes('dns.policies.list'));
     assert.ok(result.includes('dns.managedZones.get'));
     assert.ok(result.includes('dns.resourceRecordSets.list'));
   });
 
-  it('returns exactly 15 permissions for dnsReadWrite', () => {
+  it('returns exactly 19 permissions for dnsReadWrite', () => {
     const result = getGcpCustomPermissions(['dnsReadWrite']);
-    assert.equal(result.length, 15);
+    assert.equal(result.length, 19);
     assert.ok(result.includes('dns.managedZones.create'));
     assert.ok(result.includes('dns.resourceRecordSets.delete'));
   });
@@ -128,6 +157,21 @@ describe('getGcpCustomPermissions', () => {
     assert.equal(result.length, 4);
     assert.ok(result.includes('monitoring.timeSeries.list'));
     assert.ok(result.includes('monitoring.alertPolicies.list'));
+  });
+
+  it('dnsReadWrite can submit record set changes and binds no DNS policy', () => {
+    const result = getGcpCustomPermissions(['dnsReadWrite']);
+    for (const perm of ['dns.changes.create', 'dns.changes.get', 'dns.changes.list']) {
+      assert.ok(result.includes(perm), `dnsReadWrite should include ${perm}`);
+    }
+    assert.ok(!result.includes('dns.networks.bindPrivateDNSPolicy'));
+  });
+
+  it('every permission has a rationale and every rationale a permission or role', () => {
+    for (const [id, feature] of Object.entries(GCP_FEATURES)) {
+      const expected = [...feature.customPermissions, ...feature.predefinedRoles.map(r => r.role)].sort();
+      assert.deepStrictEqual(Object.keys(feature.rationale).sort(), expected, id);
+    }
   });
 
   it('monitoringStats feature exists in GCP_FEATURES', () => {
@@ -225,8 +269,146 @@ describe('generateGcpTerraform', () => {
     const result = generateGcpTerraform(['multiProjectOrg']);
     assert.ok(result.includes('google_organization_iam_member'));
     assert.ok(result.includes('google_folder_iam_member'));
-    assert.ok(result.includes('google_organization_iam_custom_role'));
     assert.ok(!result.includes('google_project_iam_custom_role'));
+  });
+
+  it('declares a variable block for every var.x it references', () => {
+    for (const ids of SELECTIONS) {
+      const result = generateGcpTerraform(ids);
+      const used = new Set([...result.matchAll(/var\.([a-z_]+)/g)].map(m => m[1]));
+      const declared = new Set([...result.matchAll(/^variable "([a-z_]+)"/gm)].map(m => m[1]));
+      assert.ok(used.size > 0);
+      assert.deepStrictEqual([...used].sort(), [...declared].sort(), ids.join(','));
+    }
+  });
+
+  it('references only resources it defines', () => {
+    for (const ids of SELECTIONS) {
+      const result = generateGcpTerraform(ids);
+      const defined = new Set([...result.matchAll(/^resource "([a-z_]+)" "([A-Za-z_]+)"/gm)].map(m => `${m[1]}.${m[2]}`));
+      for (const ref of result.matchAll(/= (google_[a-z_]+\.[A-Za-z_]+)\./g)) {
+        assert.ok(defined.has(ref[1]), `${ref[1]} is not defined (${ids.join(',')})`);
+      }
+    }
+  });
+
+  it('binds the Infoblox service account from a variable and creates none', () => {
+    const result = generateGcpTerraform(ALL_IDS);
+    assert.ok(result.includes('serviceAccount:${var.service_account_email}'));
+    assert.ok(!result.includes('resource "google_service_account"'));
+  });
+});
+
+// --- Multi-project / organization scope ---
+
+describe('GCP multiProjectOrg scope', () => {
+  // Resource manager permissions of the predefined roles we bind, per level
+  const PREDEFINED = {
+    organization: ['resourcemanager.organizations.get'],
+    folder: [
+      'resourcemanager.folders.get',
+      'resourcemanager.folders.list',
+      'resourcemanager.projects.get',
+      'resourcemanager.projects.list'
+    ]
+  };
+
+  it('puts the discovery permissions in an organization role bound at organization level', () => {
+    const ids = ['multiProjectOrg', 'assetDiscovery', 'dnsReadOnly'];
+    const expected = getGcpCustomPermissions(['assetDiscovery', 'dnsReadOnly']);
+
+    const terraform = generateGcpTerraform(ids);
+    assert.deepStrictEqual(terraformPermissions(terraform), expected);
+    assert.ok(terraform.includes('resource "google_organization_iam_custom_role"'));
+    assert.ok(!terraform.includes('google_project_iam_custom_role'));
+    assert.ok(!terraform.includes('google_project_iam_member'));
+    assert.match(terraform, /resource "google_organization_iam_member" "infoblox_uddi_org_custom" \{\n  org_id = var\.organization_id\n  role   = google_organization_iam_custom_role\.infoblox_uddi_org_custom\.id/);
+
+    const cli = generateGcpPolicy(ids);
+    assert.deepStrictEqual(gcloudPermissions(cli), expected);
+    assert.ok(cli.includes('--organization=ORG_ID'));
+    assert.ok(!cli.includes('--project=PROJECT_ID \\\n  --title'));
+    assert.ok(!cli.includes('gcloud projects add-iam-policy-binding'));
+    assert.match(cli, /gcloud organizations add-iam-policy-binding ORG_ID \\\n  --member="serviceAccount:SA_EMAIL" \\\n  --role="organizations\/ORG_ID\/roles\/infobloxUddiOrgCustom"/);
+
+    const guide = generateGcpGuide(ids);
+    assert.ok(guide.includes('organization-scoped custom role'));
+    assert.ok(guide.includes('compute.instances.list'));
+    assert.ok(guide.toLowerCase().includes('folder instead of the organization'));
+  });
+
+  it('keeps the project-level role without multiProjectOrg', () => {
+    const ids = ['assetDiscovery', 'dnsReadOnly'];
+    const terraform = generateGcpTerraform(ids);
+    assert.ok(terraform.includes('resource "google_project_iam_custom_role"'));
+    assert.ok(!terraform.includes('organization'));
+    const cli = generateGcpPolicy(ids);
+    assert.ok(cli.includes('--project=PROJECT_ID'));
+    assert.ok(!cli.includes('ORG_ID'));
+  });
+
+  it('does not repeat a bound predefined role\'s permissions in the custom role at the same level', () => {
+    for (const ids of SELECTIONS) {
+      const roles = getGcpRoles(ids);
+      const summary = buildGcpPolicySummary(ids);
+      if (!summary) continue;
+      for (const customRole of JSON.parse(summary).customRoles) {
+        for (const role of roles.filter(r => r.scope === customRole.scope)) {
+          for (const perm of PREDEFINED[role.scope]) {
+            assert.ok(!customRole.permissions.includes(perm), `${perm} is already in ${role.role}`);
+          }
+        }
+      }
+    }
+  });
+
+  it('uses the same role ID in gcloud, Terraform and guide', () => {
+    for (const ids of [['assetDiscovery'], ['multiProjectOrg', 'assetDiscovery']]) {
+      const roleId = generateGcpTerraform(ids).match(/role_id\s+= "([^"]+)"/)[1];
+      assert.match(roleId, /^[a-zA-Z0-9_.]{3,64}$/);
+      assert.ok(generateGcpPolicy(ids).includes(`gcloud iam roles create ${roleId} `));
+      assert.ok(generateGcpPolicy(ids).includes(`/roles/${roleId}"`));
+      assert.ok(generateGcpGuide(ids).includes(`"${roleId}"`));
+    }
+  });
+});
+
+// --- Policy summary, badge count and annotated CLI (js/output.js) ---
+
+describe('GCP output consistency', () => {
+  it('policy summary, gcloud and Terraform contain the same permissions and count', () => {
+    for (const ids of SELECTIONS) {
+      const summary = JSON.parse(buildGcpPolicySummary(ids));
+      const summaryPerms = summary.customRoles.flatMap(r => r.permissions).sort();
+      assert.deepStrictEqual(summaryPerms, terraformPermissions(generateGcpTerraform(ids)), ids.join(','));
+      assert.deepStrictEqual(summaryPerms, gcloudPermissions(generateGcpPolicy(ids)), ids.join(','));
+      // The badge shows getGcpRoles().length + getGcpCustomPermissions().length
+      assert.equal(summaryPerms.length, getGcpCustomPermissions(ids).length, ids.join(','));
+      assert.equal(summary.predefinedRoles.length, getGcpRoles(ids).length, ids.join(','));
+    }
+  });
+
+  it('comments each gcloud binding with the rationale of its own role', () => {
+    const cli = buildAnnotatedGcpCli(['multiProjectOrg', 'storageBuckets']);
+    const orgViewerRationale = GCP_FEATURES.multiProjectOrg.rationale['roles/resourcemanager.organizationViewer'];
+    assert.equal(cli.split(orgViewerRationale).length - 1, 1);
+    for (const block of cli.split('\n\n')) {
+      if (block.includes(orgViewerRationale)) {
+        assert.ok(block.includes('--role="roles/resourcemanager.organizationViewer"'));
+      }
+    }
+    assert.ok(cli.includes('# Custom role with combined permissions for selected features\ngcloud iam roles create'));
+  });
+
+  it('names the service account before the first binding, own account only as alternative', () => {
+    const cli = generateGcpPolicy(ALL_IDS);
+    const firstBinding = cli.indexOf('add-iam-policy-binding');
+    assert.ok(cli.indexOf('SA_EMAIL') < firstBinding);
+    const create = cli.indexOf('gcloud iam service-accounts create');
+    assert.ok(create !== -1 && create < firstBinding);
+    const createLine = cli.split('\n').find(line => line.includes('gcloud iam service-accounts create'));
+    assert.ok(createLine.startsWith('#'), 'own service account is the commented alternative');
+    assert.ok(cli.slice(0, create).includes('Alternative'));
   });
 });
 
@@ -238,9 +420,32 @@ describe('generateGcpGuide', () => {
     assert.equal(result, '');
   });
 
-  it('includes service account creation step', () => {
+  it('grants access to the Infoblox service account, own account as alternative', () => {
     const guide = generateGcpGuide(['dnsReadOnly']);
-    assert.ok(guide.toLowerCase().includes('service account'));
+    assert.ok(guide.includes('Service Account Email'));
+    assert.ok(guide.includes('Alternative (static credentials): create your own service account'));
+    assert.ok(!guide.includes('Workload Identity'));
+  });
+
+  it('enables the Compute Engine API for every feature with compute.* permissions', () => {
+    for (const [id, feature] of Object.entries(GCP_FEATURES)) {
+      const needsCompute = feature.customPermissions.some(p => p.startsWith('compute.'));
+      assert.equal(generateGcpGuide([id]).includes('compute.googleapis.com'), needsCompute, id);
+    }
+  });
+
+  it('enables the Cloud Resource Manager API for assetDiscovery, in every discovered project', () => {
+    const guide = generateGcpGuide(['assetDiscovery']);
+    assert.ok(guide.includes('cloudresourcemanager.googleapis.com'));
+    assert.ok(guide.includes('every project that Infoblox discovers'));
+  });
+
+  it('passes --project to gcloud services enable', () => {
+    for (const ids of SELECTIONS) {
+      const guide = generateGcpGuide(ids);
+      assert.equal(guide.split('gcloud services enable').length - 1, 1, ids.join(','));
+      assert.match(guide, /gcloud services enable( \S+\.googleapis\.com)+ --project=PROJECT_ID\./, ids.join(','));
+    }
   });
 
   it('includes Infoblox Portal configuration step', () => {

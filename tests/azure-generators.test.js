@@ -15,6 +15,12 @@ import {
   generateAzureGuide
 } from '../js/data/azure.js';
 
+const DISCOVERY_IDS = ['vnetNetworkDiscovery', 'computeDiscovery', 'storageDiscovery', 'azureMonitoringStats'];
+const ALL_IDS = Object.keys(AZURE_FEATURES);
+const ALL_SINGLE_SUB_IDS = ALL_IDS.filter(id => id !== 'multiSubscription');
+const SUBSCRIPTION_SCOPE = '/subscriptions/<SUBSCRIPTION_ID>';
+const MANAGEMENT_GROUP_SCOPE = '/providers/Microsoft.Management/managementGroups/<MANAGEMENT_GROUP_ID>';
+
 // --- getAzureRoles ---
 
 describe('getAzureRoles', () => {
@@ -23,16 +29,22 @@ describe('getAzureRoles', () => {
     assert.deepStrictEqual(result, []);
   });
 
-  it('returns Reader role for vnetNetworkDiscovery', () => {
-    const result = getAzureRoles(['vnetNetworkDiscovery']);
+  it('returns no built-in role for discovery features (custom role only)', () => {
+    for (const id of DISCOVERY_IDS) {
+      assert.deepStrictEqual(getAzureRoles([id]), [], `${id} must not use a built-in role`);
+    }
+  });
+
+  it('returns Reader role for publicDnsReadOnly', () => {
+    const result = getAzureRoles(['publicDnsReadOnly']);
     assert.equal(result.length, 1);
     assert.equal(result[0].name, 'Reader');
     assert.equal(result[0].builtIn, true);
     assert.equal(result[0].scope, 'subscription');
   });
 
-  it('deduplicates Reader across vnetNetworkDiscovery + publicDnsReadOnly', () => {
-    const result = getAzureRoles(['vnetNetworkDiscovery', 'publicDnsReadOnly']);
+  it('deduplicates Reader across publicDnsReadOnly + privateDns', () => {
+    const result = getAzureRoles(['publicDnsReadOnly', 'privateDns']).filter(r => r.name === 'Reader');
     assert.equal(result.length, 1, 'Reader should be deduplicated');
     assert.equal(result[0].name, 'Reader');
   });
@@ -74,24 +86,27 @@ describe('getAzureCustomRoles', () => {
     assert.deepStrictEqual(result, []);
   });
 
-  it('returns empty array for vnetNetworkDiscovery (uses Reader built-in)', () => {
-    const result = getAzureCustomRoles(['vnetNetworkDiscovery']);
-    assert.equal(result.length, 0, 'vnetNetworkDiscovery uses Reader, no custom role');
+  it('returns the documented Cloud Inventory Viewer role for every discovery feature', () => {
+    for (const id of DISCOVERY_IDS) {
+      const result = getAzureCustomRoles([id]);
+      assert.equal(result.length, 1, `${id} should have one custom role`);
+      assert.equal(result[0].name, 'Cloud Inventory Viewer - Detailed');
+      assert.equal(result[0].permissions.length, 31);
+      assert.ok(result[0].permissions.every(p => p.endsWith('/read')), 'discovery role is read-only');
+    }
   });
 
-  it('returns empty array for computeDiscovery (uses Reader built-in)', () => {
-    const result = getAzureCustomRoles(['computeDiscovery']);
-    assert.equal(result.length, 0);
+  it('deduplicates Cloud Inventory Viewer across all discovery features', () => {
+    const result = getAzureCustomRoles(DISCOVERY_IDS);
+    assert.equal(result.length, 1);
   });
 
-  it('returns empty array for storageDiscovery (uses Reader built-in)', () => {
-    const result = getAzureCustomRoles(['storageDiscovery']);
-    assert.equal(result.length, 0);
-  });
-
-  it('returns empty array for azureMonitoringStats (uses Reader built-in)', () => {
-    const result = getAzureCustomRoles(['azureMonitoringStats']);
-    assert.equal(result.length, 0);
+  it('gives every custom role its own description', () => {
+    const result = getAzureCustomRoles(Object.keys(AZURE_FEATURES));
+    const descriptions = result.map(r => r.description);
+    assert.ok(descriptions.every(d => typeof d === 'string' && d.length > 20), 'description should say what the role is for');
+    assert.equal(new Set(descriptions).size, result.length, 'descriptions should differ per role');
+    assert.ok(descriptions.every(d => !/['"]/.test(d)), 'no quotes: descriptions are embedded in shell-quoted JSON and HCL');
   });
 
   it('returns empty array for publicDnsReadOnly (uses Reader built-in)', () => {
@@ -124,6 +139,7 @@ describe('getAzureCustomRoles', () => {
     const result = getAzureCustomRoles(allIds);
     const names = result.map(r => r.name).sort();
     assert.deepStrictEqual(names, [
+      'Cloud Inventory Viewer - Detailed',
       'Infoblox UDDI - DNS Resolver Discovery',
       'Infoblox UDDI - DNS Resolver Full Management',
       'Infoblox UDDI - Resource Group Management'
@@ -139,11 +155,67 @@ describe('generateAzurePolicy', () => {
     assert.equal(result, '');
   });
 
-  it('outputs Reader built-in role assignment for vnetNetworkDiscovery', () => {
-    const result = generateAzurePolicy(['vnetNetworkDiscovery']);
+  it('outputs Reader built-in role assignment for publicDnsReadOnly', () => {
+    const result = generateAzurePolicy(['publicDnsReadOnly']);
     assert.ok(result.includes('az role assignment create'), 'should have role assignment');
     assert.ok(result.includes('"Reader"'), 'should reference Reader role');
     assert.ok(!result.includes('az role definition create'), 'should NOT have custom role definition');
+  });
+
+  it('outputs the least-privilege custom role instead of Reader for vnetNetworkDiscovery', () => {
+    const result = generateAzurePolicy(['vnetNetworkDiscovery']);
+    assert.ok(result.includes('"Name": "Cloud Inventory Viewer - Detailed"'), 'should define the discovery role');
+    assert.ok(result.includes('Microsoft.Network/virtualNetworks/read'), 'should include discovery actions');
+    assert.ok(!result.includes('--role "Reader"'), 'should NOT assign Reader');
+  });
+
+  it('creates the service principal before the first role assignment', () => {
+    const result = generateAzurePolicy(ALL_IDS);
+    const spCreate = result.indexOf('az ad sp create --id');
+    const objectId = result.indexOf('SP_OBJECT_ID=$(az ad sp show');
+    const firstAssignment = result.indexOf('az role assignment create');
+    assert.ok(spCreate !== -1, 'should create the service principal');
+    assert.ok(spCreate < objectId && objectId < firstAssignment, 'order: create SP, look up object ID, assign');
+  });
+
+  it('assigns by service principal object ID', () => {
+    const result = generateAzurePolicy(ALL_IDS);
+    const assignments = result.split('\n\n').filter(b => b.includes('az role assignment create'));
+    assert.ok(assignments.length > 0);
+    for (const block of assignments) {
+      assert.ok(block.includes('--assignee-object-id "$SP_OBJECT_ID"'), 'should use the object ID');
+      assert.ok(block.includes('--assignee-principal-type ServicePrincipal'), 'should set the principal type');
+    }
+    assert.ok(!/--assignee\s/.test(result), 'should not use --assignee');
+  });
+
+  it('uses subscription scope for every assignment and AssignableScopes without multiSubscription', () => {
+    const result = generateAzurePolicy(ALL_SINGLE_SUB_IDS);
+    const scopes = [...result.matchAll(/--scope "([^"]+)"/g)].map(m => m[1]);
+    const assignable = [...result.matchAll(/"AssignableScopes": \["([^"]+)"\]/g)].map(m => m[1]);
+    assert.ok(scopes.length > 0 && assignable.length > 0);
+    assert.ok(scopes.every(s => s === SUBSCRIPTION_SCOPE), 'all scopes are the subscription');
+    assert.ok(assignable.every(s => s === SUBSCRIPTION_SCOPE), 'all AssignableScopes are the subscription');
+    assert.ok(!result.includes('"/providers/Microsoft.Management/'), 'no management group scope without multiSubscription');
+  });
+
+  it('uses management group scope for every assignment and AssignableScopes with multiSubscription', () => {
+    const result = generateAzurePolicy(ALL_IDS);
+    const scopes = [...result.matchAll(/--scope "([^"]+)"/g)].map(m => m[1]);
+    const assignable = [...result.matchAll(/"AssignableScopes": \["([^"]+)"\]/g)].map(m => m[1]);
+    assert.ok(scopes.length > 0 && assignable.length > 0);
+    assert.ok(scopes.every(s => s === MANAGEMENT_GROUP_SCOPE), 'all scopes are the management group');
+    assert.ok(assignable.every(s => s === MANAGEMENT_GROUP_SCOPE), 'all AssignableScopes are the management group');
+    assert.ok(!result.includes('"/subscriptions/'), 'no subscription scope left');
+  });
+
+  it('emits valid custom role JSON', () => {
+    const result = generateAzurePolicy(ALL_IDS);
+    const definitions = [...result.matchAll(/--role-definition '([^']+)'/g)].map(m => JSON.parse(m[1]));
+    assert.equal(definitions.length, 4);
+    for (const def of definitions) {
+      assert.ok(def.Name && def.Description && def.Actions.length > 0 && def.AssignableScopes.length === 1);
+    }
   });
 
   it('outputs Reader + DNS Zone Contributor + Resource Group Management for publicDnsReadWrite', () => {
@@ -179,12 +251,8 @@ describe('generateAzurePolicy', () => {
     assert.ok(result.includes('az role definition create'), 'should have role definition');
   });
 
-  it('outputs guidance for multiSubscription', () => {
-    const result = generateAzurePolicy(['multiSubscription']);
-    assert.ok(
-      result.toLowerCase().includes('management group'),
-      'should mention management group'
-    );
+  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
+    assert.equal(generateAzurePolicy(['multiSubscription']), '');
   });
 });
 
@@ -196,10 +264,9 @@ describe('generateAzureTerraform', () => {
     assert.equal(result, '');
   });
 
-  it('outputs Reader built-in role assignment for vnetNetworkDiscovery', () => {
-    const result = generateAzureTerraform(['vnetNetworkDiscovery']);
-    assert.ok(result.includes('azurerm_role_definition'), 'should have role definition data source');
-    assert.ok(result.includes('"Reader"'), 'should reference Reader');
+  it('outputs Reader built-in role assignment for publicDnsReadOnly', () => {
+    const result = generateAzureTerraform(['publicDnsReadOnly']);
+    assert.ok(result.includes('role_definition_name = "Reader"'), 'should reference Reader by name');
     assert.ok(result.includes('azurerm_role_assignment'), 'should have role assignment');
     assert.ok(result.includes('azurerm_subscription'), 'should have subscription data source');
     assert.ok(result.includes('var.infoblox_service_principal_id'), 'should assign to Infoblox service principal');
@@ -228,9 +295,76 @@ describe('generateAzureTerraform', () => {
     assert.ok(result.includes('Microsoft.Network/dnsResolvers/read'), 'should have permissions');
   });
 
-  it('outputs management group for multiSubscription', () => {
-    const result = generateAzureTerraform(['multiSubscription']);
-    assert.ok(result.includes('azurerm_management_group'), 'should have management group');
+  it('outputs the least-privilege custom role instead of Reader for computeDiscovery', () => {
+    const result = generateAzureTerraform(['computeDiscovery']);
+    assert.ok(result.includes('name        = "Cloud Inventory Viewer - Detailed"'), 'should define the discovery role');
+    assert.ok(result.includes('Microsoft.Compute/virtualMachines/read'), 'should include discovery actions');
+    assert.ok(!result.includes('"Reader"'), 'should NOT assign Reader');
+  });
+
+  it('declares every referenced variable, and only those', () => {
+    for (const ids of [ALL_SINGLE_SUB_IDS, ALL_IDS]) {
+      const result = generateAzureTerraform(ids);
+      const used = new Set([...result.matchAll(/\bvar\.([a-z_]+)/g)].map(m => m[1]));
+      const declared = new Set([...result.matchAll(/^variable "([a-z_]+)"/gm)].map(m => m[1]));
+      assert.ok(used.size > 0);
+      assert.deepStrictEqual([...used].sort(), [...declared].sort());
+    }
+  });
+
+  it('references only declared data sources and resources, and uses every data source', () => {
+    for (const ids of [ALL_SINGLE_SUB_IDS, ALL_IDS]) {
+      const result = generateAzureTerraform(ids);
+      const dataDeclared = [...result.matchAll(/^data "([a-z_]+)" "([a-z_]+)"/gm)].map(m => `${m[1]}.${m[2]}`);
+      const dataUsed = new Set([...result.matchAll(/\bdata\.([a-z_]+\.[a-z_]+)\./g)].map(m => m[1]));
+      assert.deepStrictEqual([...dataUsed].sort(), [...dataDeclared].sort());
+      const resources = new Set([...result.matchAll(/^resource "([a-z_]+)" "([a-z0-9_]+)"/gm)].map(m => `${m[1]}.${m[2]}`));
+      for (const m of result.matchAll(/= (azurerm_[a-z_]+\.[a-z0-9_]+)\./g)) {
+        assert.ok(resources.has(m[1]), `${m[1]} should be declared`);
+      }
+    }
+  });
+
+  it('is self-contained: provider requirements and provider block', () => {
+    const result = generateAzureTerraform(['publicDnsReadOnly']);
+    assert.ok(result.includes('required_providers'), 'should pin the provider');
+    assert.ok(result.includes('source  = "hashicorp/azurerm"'), 'should name the provider source');
+    assert.ok(/provider "azurerm" \{\n  features \{\}\n  subscription_id = var\.subscription_id\n\}/.test(result), 'should configure the provider');
+    assert.ok(result.includes('Not the application (client) ID'), 'should say the principal is the object ID');
+  });
+
+  it('never feeds role_definition_id from a role definition data source', () => {
+    const result = generateAzureTerraform(ALL_IDS);
+    assert.ok(!result.includes('data "azurerm_role_definition"'), 'no role definition data source');
+    const ids = [...result.matchAll(/role_definition_id\s*=\s*(\S+)/g)].map(m => m[1]);
+    assert.ok(ids.length > 0);
+    for (const ref of ids) {
+      assert.match(ref, /^azurerm_role_definition\.[a-z0-9_]+\.role_definition_resource_id$/);
+    }
+    const builtIn = [...result.matchAll(/role_definition_name = "([^"]+)"/g)].map(m => m[1]).sort();
+    assert.deepStrictEqual(builtIn, ['DNS Zone Contributor', 'Private DNS Zone Contributor', 'Reader']);
+  });
+
+  it('uses subscription scope everywhere without multiSubscription', () => {
+    const result = generateAzureTerraform(ALL_SINGLE_SUB_IDS);
+    const scopes = [...result.matchAll(/^\s+scope\s+= (\S+)$/gm)].map(m => m[1]);
+    assert.ok(scopes.length > 0);
+    assert.ok(scopes.every(s => s === 'data.azurerm_subscription.current.id'));
+    assert.ok(!result.includes('management_group'), 'no management group without multiSubscription');
+  });
+
+  it('uses management group scope everywhere with multiSubscription', () => {
+    const result = generateAzureTerraform(ALL_IDS);
+    const scopes = [...result.matchAll(/^\s+scope\s+= (\S+)$/gm)].map(m => m[1]);
+    const assignable = [...result.matchAll(/assignable_scopes = \[\n\s+(\S+)\n/g)].map(m => m[1]);
+    assert.ok(scopes.length > 0 && assignable.length === 4);
+    assert.ok(scopes.every(s => s === 'data.azurerm_management_group.target.id'));
+    assert.ok(assignable.every(s => s === 'data.azurerm_management_group.target.id'));
+    assert.ok(!result.includes('azurerm_subscription'), 'no unused subscription data source');
+  });
+
+  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
+    assert.equal(generateAzureTerraform(['multiSubscription']), '');
   });
 });
 
@@ -242,24 +376,51 @@ describe('generateAzureGuide', () => {
     assert.equal(result, '');
   });
 
-  it('returns numbered steps for vnetNetworkDiscovery with Reader role', () => {
-    const guide = generateAzureGuide(['vnetNetworkDiscovery']);
+  it('returns numbered steps for publicDnsReadOnly with Reader role', () => {
+    const guide = generateAzureGuide(['publicDnsReadOnly']);
     assert.ok(guide.includes('1.'), 'should have step 1');
     assert.ok(guide.toLowerCase().includes('service principal'), 'should mention service principal');
     assert.ok(guide.includes('"Reader"'), 'should mention Reader role');
     assert.ok(guide.toLowerCase().includes('infoblox portal'), 'should end with Infoblox Portal');
   });
 
-  it('includes management group instructions for multiSubscription', () => {
-    const guide = generateAzureGuide(['multiSubscription']);
-    assert.ok(
-      guide.toLowerCase().includes('management group'),
-      'should mention management group'
-    );
+  it('includes management group instructions and the per-subscription alternative for multiSubscription', () => {
+    const guide = generateAzureGuide(['vnetNetworkDiscovery', 'multiSubscription']);
+    assert.ok(guide.includes('Management groups >'), 'should navigate to the management group');
+    assert.ok(guide.includes('management group as assignable scope'), 'custom role scope should be the management group');
+    assert.ok(guide.includes('repeat the role assignments in every subscription'), 'should name the documented alternative');
+    assert.ok(!guide.includes('Subscriptions > your subscription'), 'should not send the user to a single subscription');
+  });
+
+  it('stays at subscription scope without multiSubscription', () => {
+    const guide = generateAzureGuide(['vnetNetworkDiscovery']);
+    assert.ok(guide.includes('Subscriptions > your subscription'), 'should navigate to the subscription');
+    assert.ok(guide.includes('subscription as assignable scope'), 'custom role scope should be the subscription');
+    assert.ok(!guide.toLowerCase().includes('management group'), 'no management group without multiSubscription');
+  });
+
+  it('starts with the Infoblox-owned application and keeps the client secret as second option', () => {
+    const guide = generateAzureGuide(['vnetNetworkDiscovery']);
+    const infobloxApp = guide.indexOf('az ad sp create --id <application ID shown in the Infoblox Portal>');
+    const appRegistration = guide.indexOf('App registrations');
+    const firstAssignment = guide.indexOf('Access control (IAM)');
+    assert.ok(infobloxApp !== -1 && appRegistration !== -1);
+    assert.ok(infobloxApp < appRegistration && appRegistration < firstAssignment, 'order: Infoblox application, app registration, role assignment');
+  });
+
+  it('names the portal paths in the last step', () => {
+    const guide = generateAzureGuide(['vnetNetworkDiscovery']);
+    const lastLine = guide.trim().split('\n').pop();
+    assert.ok(lastLine.includes('Integrations > Discovery > Cloud'));
+    assert.ok(lastLine.includes('Configure > Administration > Credentials > Create > Microsoft Azure'));
+  });
+
+  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
+    assert.equal(generateAzureGuide(['multiSubscription']), '');
   });
 
   it('combines Reader and cloud forwarding custom role steps', () => {
-    const guide = generateAzureGuide(['vnetNetworkDiscovery', 'cloudForwardingDiscovery']);
+    const guide = generateAzureGuide(['publicDnsReadOnly', 'cloudForwardingDiscovery']);
     assert.ok(guide.includes('1.'), 'should have numbered steps');
     assert.ok(guide.includes('"Reader"'), 'should mention Reader role');
     assert.ok(guide.toLowerCase().includes('dns resolver discovery'), 'should mention DNS Resolver custom role');
