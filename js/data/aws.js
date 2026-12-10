@@ -701,18 +701,17 @@ const AWS_FEATURE_STATEMENTS = {
 
 // Asset types of the vendor per-asset table and the actions each one needs, for the
 // guide step that lists what a selection leaves out. Route 53 and Resolver rows are DNS
-// capabilities, not asset types; ec2:DescribeRouteTables counts for Route Tables only.
+// capabilities, not asset types; VPC Endpoints is left out because the wizard has no such choice.
 const AWS_ASSET_TYPE_ACTIONS = {
   'Security Groups': ['ec2:DescribeSecurityGroups', 'ec2:DescribeSecurityGroupRules', 'ec2:DescribeSecurityGroupReferences', 'ec2:DescribeStaleSecurityGroups'],
   'VPC': ['ec2:DescribeVpcs', 'ec2:DescribeVpcAttribute', 'ec2:DescribeVpcPeeringConnections', 'ec2:DescribeNetworkAcls'],
-  'Subnet': ['ec2:DescribeSubnets', 'ec2:DescribeAvailabilityZones'],
+  'Subnet': ['ec2:DescribeSubnets', 'ec2:DescribeAvailabilityZones', 'ec2:DescribeRouteTables'],
   'Internet Gateways': ['ec2:DescribeInternetGateways', 'ec2:DescribeEgressOnlyInternetGateways'],
   'NAT Gateways': ['ec2:DescribeNatGateways'],
   'Transit Gateways': ['ec2:DescribeTransitGateways', 'ec2:DescribeTransitGatewayVpcAttachments', 'ec2:DescribeTransitGatewayPeeringAttachments'],
   'Elastic IP Addresses': ['ec2:DescribeAddresses'],
   'Route Tables': ['ec2:DescribeRouteTables'],
   'Network Interfaces': ['ec2:DescribeNetworkInterfaces'],
-  'VPC Endpoints': ['ec2:DescribeVpcEndpoints'],
   'VPN Connection': ['ec2:DescribeVpnConnections'],
   'VPN Gateway': ['ec2:DescribeVpnGateways'],
   'Customer Gateway': ['ec2:DescribeCustomerGateways'],

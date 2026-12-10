@@ -560,7 +560,8 @@ describe('generateAwsGuide', () => {
     assert.ok(ec2Only.includes('S3 Bucket Policies'));
 
     const s3AndForwarding = excluded(['s3BucketVisibility', 'cloudForwardingFull']);
-    assert.ok(!s3AndForwarding.includes('Subnet'));
+    assert.ok(s3AndForwarding.includes('Subnet'), 'Subnet needs ec2:DescribeRouteTables for route associations');
+    assert.ok(!s3Only.includes('VPC Endpoints'), 'the wizard offers no VPC Endpoints choice');
     assert.ok(!s3AndForwarding.includes('Network Interfaces'));
     assert.ok(s3AndForwarding.includes('VPC'));
 
