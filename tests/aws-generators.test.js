@@ -379,6 +379,18 @@ describe('generateAwsCli', () => {
     }
   });
 
+  it('runs in a strict-mode subshell so a failed step stops the script but not the terminal', () => {
+    for (const ids of [['s3BucketVisibility'], ['multiAccount'], Object.keys(AWS_FEATURES)]) {
+      const cli = generateAwsCli(ids);
+      const lines = cli.split('\n');
+      const active = lines.filter(line => line.trim() !== '' && !line.startsWith('#'));
+      assert.deepStrictEqual(active.slice(0, 2), ['(', 'set -euo pipefail']);
+      assert.equal(lines.at(-1), ')');
+      assert.ok(lines[lines.indexOf('(') - 1].startsWith('# Runs in a subshell'));
+      assert.match(cli, /# If the role already exists, check that its trust policy matches[^\n]*\n(?:[^\n]*\n)*?aws iam create-role/);
+    }
+  });
+
   it('returns nothing for an empty selection', () => {
     assert.equal(generateAwsCli([]), '');
     assert.equal(generateAwsTerraform([]), '');
@@ -481,7 +493,10 @@ describe('generateAwsGuide', () => {
     const organizationsSteps = guide.split('\n').filter(step => step.includes('AWSOrganizationsReadOnlyAccess'));
     assert.equal(organizationsSteps.length, 1);
     assert.match(organizationsSteps[0], /^\d+\. Optional, parent \(management\) account only: .*automatically/);
-    assert.ok(!guide.includes('InfobloxUDDI-Discovery'), 'no policy was generated to attach');
+    assert.ok(organizationsSteps[0].includes('"Auto-Discover Multiple"'));
+    assert.ok(organizationsSteps[0].includes('delegation policy at the AWS Organizations level'));
+    assert.ok(guide.includes('This selection only sets up the role trust in each account; discovery still needs the permissions policy'));
+    assert.ok(!guide.includes('"InfobloxUDDI-Discovery"'), 'no policy was generated, so none is named');
   });
 
   it('numbers steps consecutively and creates the role once with all features', () => {

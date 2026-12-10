@@ -6,6 +6,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   AZURE_FEATURES,
   getAzureRoles,
@@ -20,6 +21,14 @@ const ALL_IDS = Object.keys(AZURE_FEATURES);
 const ALL_SINGLE_SUB_IDS = ALL_IDS.filter(id => id !== 'multiSubscription');
 const SUBSCRIPTION_SCOPE = '/subscriptions/<SUBSCRIPTION_ID>';
 const MANAGEMENT_GROUP_SCOPE = '/providers/Microsoft.Management/managementGroups/<MANAGEMENT_GROUP_ID>';
+const MULTI_ONLY_HINT = /only changes the scope of the roles[\s\S]*Select at least one capability/;
+
+// Pastes the script into a shell the way a customer does, with `az` replaced by a
+// shell function that logs each call (arguments joined by "|") and fails where told.
+function runPasted(script, failOn = 'NEVER') {
+  const stub = `exec 2>&1\naz() { echo "AZ|$1|$2|$3|$*" >&2 ; case "$*" in ${failOn}) return 1 ;; esac ; if [ "$3" = show ]; then echo sp-object-id ; fi ; }`;
+  return execFileSync('bash', ['-c', `${stub}\n${script}\necho "CALLER_ALIVE status=$?"`], { encoding: 'utf8' });
+}
 
 // --- getAzureRoles ---
 
@@ -183,7 +192,7 @@ describe('generateAzurePolicy', () => {
     const assignments = result.split('\n\n').filter(b => b.includes('az role assignment create'));
     assert.ok(assignments.length > 0);
     for (const block of assignments) {
-      assert.ok(block.includes('--assignee-object-id "$SP_OBJECT_ID"'), 'should use the object ID');
+      assert.ok(block.includes('--assignee-object-id "${SP_OBJECT_ID}"'), 'should use the object ID');
       assert.ok(block.includes('--assignee-principal-type ServicePrincipal'), 'should set the principal type');
     }
     assert.ok(!/--assignee\s/.test(result), 'should not use --assignee');
@@ -191,27 +200,31 @@ describe('generateAzurePolicy', () => {
 
   it('uses subscription scope for every assignment and AssignableScopes without multiSubscription', () => {
     const result = generateAzurePolicy(ALL_SINGLE_SUB_IDS);
-    const scopes = [...result.matchAll(/--scope "([^"]+)"/g)].map(m => m[1]);
-    const assignable = [...result.matchAll(/"AssignableScopes": \["([^"]+)"\]/g)].map(m => m[1]);
+    const calls = runPasted(result).split('AZ|').slice(1);
+    const scopes = calls.filter(c => c.startsWith('role|assignment')).map(c => c.match(/--scope (\S+)/)[1]);
+    const assignable = calls.filter(c => c.startsWith('role|definition')).map(c => JSON.parse(c.slice(c.indexOf('{'), c.lastIndexOf('}') + 1)).AssignableScopes);
     assert.ok(scopes.length > 0 && assignable.length > 0);
     assert.ok(scopes.every(s => s === SUBSCRIPTION_SCOPE), 'all scopes are the subscription');
-    assert.ok(assignable.every(s => s === SUBSCRIPTION_SCOPE), 'all AssignableScopes are the subscription');
-    assert.ok(!result.includes('"/providers/Microsoft.Management/'), 'no management group scope without multiSubscription');
+    assert.ok(assignable.every(a => a.length === 1 && a[0] === SUBSCRIPTION_SCOPE), 'all AssignableScopes are the subscription');
+    assert.ok(!result.includes('Microsoft.Management/managementGroups/$'), 'no management group scope without multiSubscription');
   });
 
   it('uses management group scope for every assignment and AssignableScopes with multiSubscription', () => {
     const result = generateAzurePolicy(ALL_IDS);
-    const scopes = [...result.matchAll(/--scope "([^"]+)"/g)].map(m => m[1]);
-    const assignable = [...result.matchAll(/"AssignableScopes": \["([^"]+)"\]/g)].map(m => m[1]);
+    const calls = runPasted(result).split('AZ|').slice(1);
+    const scopes = calls.filter(c => c.startsWith('role|assignment')).map(c => c.match(/--scope (\S+)/)[1]);
+    const assignable = calls.filter(c => c.startsWith('role|definition')).map(c => JSON.parse(c.slice(c.indexOf('{'), c.lastIndexOf('}') + 1)).AssignableScopes);
     assert.ok(scopes.length > 0 && assignable.length > 0);
     assert.ok(scopes.every(s => s === MANAGEMENT_GROUP_SCOPE), 'all scopes are the management group');
-    assert.ok(assignable.every(s => s === MANAGEMENT_GROUP_SCOPE), 'all AssignableScopes are the management group');
+    assert.ok(assignable.every(a => a.length === 1 && a[0] === MANAGEMENT_GROUP_SCOPE), 'all AssignableScopes are the management group');
     assert.ok(!result.includes('"/subscriptions/'), 'no subscription scope left');
   });
 
   it('emits valid custom role JSON', () => {
     const result = generateAzurePolicy(ALL_IDS);
-    const definitions = [...result.matchAll(/--role-definition '([^']+)'/g)].map(m => JSON.parse(m[1]));
+    // What az receives as --role-definition once the shell has expanded "${SCOPE}"
+    const definitions = runPasted(result).split('AZ|').slice(1).filter(c => c.startsWith('role|definition'))
+      .map(c => JSON.parse(c.slice(c.indexOf('{'), c.lastIndexOf('}') + 1)));
     assert.equal(definitions.length, 4);
     for (const def of definitions) {
       assert.ok(def.Name && def.Description && def.Actions.length > 0 && def.AssignableScopes.length === 1);
@@ -251,8 +264,56 @@ describe('generateAzurePolicy', () => {
     assert.ok(result.includes('az role definition create'), 'should have role definition');
   });
 
-  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
-    assert.equal(generateAzurePolicy(['multiSubscription']), '');
+  it('outputs only a comment hint for multiSubscription alone (no role to scope)', () => {
+    const result = generateAzurePolicy(['multiSubscription']);
+    assert.match(result, MULTI_ONLY_HINT);
+    assert.ok(result.split('\n').every(line => line.startsWith('# ')), 'comments only, no commands');
+  });
+
+  it('runs in a subshell with strict mode and assigns its inputs at the top', () => {
+    for (const ids of [ALL_IDS, ALL_SINGLE_SUB_IDS]) {
+      const lines = generateAzurePolicy(ids).split('\n');
+      assert.match(lines[0], /^# .*subshell.*without closing your terminal/);
+      assert.equal(lines[1], '(');
+      assert.equal(lines[2], 'set -euo pipefail');
+      assert.equal(lines[lines.length - 1], ')');
+      const firstAz = lines.findIndex(l => l.startsWith('az '));
+      const assigned = lines.slice(0, firstAz).filter(l => /^[A-Z_]+=/.test(l)).map(l => l.split('=')[0]);
+      assert.deepEqual(assigned, ['APPLICATION_ID', ids.includes('multiSubscription') ? 'MANAGEMENT_GROUP_ID' : 'SUBSCRIPTION_ID', 'SCOPE']);
+    }
+  });
+
+  it('passes no bare placeholder to a command and uses only assigned variables', () => {
+    for (const ids of [ALL_IDS, ALL_SINGLE_SUB_IDS]) {
+      const result = generateAzurePolicy(ids);
+      const lines = result.split('\n');
+      for (const [i, line] of lines.entries()) {
+        const placeholder = line.match(/<[A-Z_]+>/);
+        if (!placeholder || line.startsWith('#')) continue;
+        assert.match(line, /^[A-Z_]+="<[A-Z_]+>"$/, `placeholder only in an assignment: ${line}`);
+        assert.ok(lines[i - 1].startsWith('# '), `assignment is explained by a comment: ${line}`);
+      }
+      const assigned = new Set([...result.matchAll(/^([A-Z_]+)=/gm)].map(m => m[1]));
+      const used = [...result.matchAll(/\$\{?([A-Z_]+)/g)].map(m => m[1]);
+      assert.ok(used.length > 0 && used.every(v => assigned.has(v)), 'every variable used is assigned');
+      assert.ok(!/\$[A-Z_]/.test(result), 'variables are written as ${VAR}');
+    }
+  });
+
+  it('stops at the first failed step and leaves the calling shell alive', () => {
+    const out = runPasted(generateAzurePolicy(ALL_IDS), '*definition*');
+    assert.equal((out.match(/AZ\|role\|definition/g) || []).length, 1, 'stops at the failed role definition');
+    assert.ok(!out.slice(out.indexOf('AZ|role|definition') + 1).includes('AZ|'), 'no command after the failure');
+    assert.ok(out.includes('CALLER_ALIVE status=1'), 'calling shell survives and sees the failure');
+    assert.ok(runPasted(generateAzurePolicy(ALL_IDS)).includes('CALLER_ALIVE status=0'), 'succeeds when every step succeeds');
+  });
+
+  it('keeps the line shapes the CLI annotation in js/output.js relies on', () => {
+    const blocks = generateAzurePolicy(ALL_IDS).split('\n\n');
+    const assignments = blocks.filter(b => b.split('\n').some(l => l.startsWith('az role assignment create')));
+    const definitions = blocks.filter(b => b.split('\n').some(l => l.startsWith('az role definition create')));
+    assert.ok(assignments.length > 0 && assignments.every(b => /--role\s+"[^"]+"/.test(b)));
+    assert.ok(definitions.length === 4 && definitions.every(b => /"Name":\s*"[^"]+"/.test(b)));
   });
 });
 
@@ -363,8 +424,10 @@ describe('generateAzureTerraform', () => {
     assert.ok(!result.includes('azurerm_subscription'), 'no unused subscription data source');
   });
 
-  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
-    assert.equal(generateAzureTerraform(['multiSubscription']), '');
+  it('outputs only a comment hint for multiSubscription alone (no role to scope)', () => {
+    const result = generateAzureTerraform(['multiSubscription']);
+    assert.match(result, MULTI_ONLY_HINT);
+    assert.ok(result.split('\n').every(line => line.startsWith('# ')), 'comments only, no resources');
   });
 });
 
@@ -408,15 +471,28 @@ describe('generateAzureGuide', () => {
     assert.ok(infobloxApp < appRegistration && appRegistration < firstAssignment, 'order: Infoblox application, app registration, role assignment');
   });
 
-  it('names the portal paths in the last step', () => {
-    const guide = generateAzureGuide(['vnetNetworkDiscovery']);
-    const lastLine = guide.trim().split('\n').pop();
-    assert.ok(lastLine.includes('Integrations > Discovery > Cloud'));
-    assert.ok(lastLine.includes('Configure > Administration > Credentials > Create > Microsoft Azure'));
+  it('ends with single-subscription onboarding and keeps the credential options apart', () => {
+    const [discovery, clientId, staticCreds] = generateAzureGuide(['vnetNetworkDiscovery']).trim().split('\n').slice(-3);
+    assert.ok(discovery.includes('Integrations > Discovery > Cloud') && discovery.includes('Account Preference "Single"'));
+    assert.ok(clientId.includes('Client ID + Tenant ID') && clientId.includes('Tenant ID and the Subscription ID'));
+    assert.ok(!clientId.includes('Client Secret'), 'no static credential input in the Client ID + Tenant ID step');
+    assert.ok(staticCreds.includes('Configure > Administration > Credentials > Create > Microsoft Azure'));
+    assert.ok(staticCreds.includes('(Tenant ID, Client ID, Client Secret)') && !staticCreds.includes('Subscription ID'));
+    assert.ok(!generateAzureGuide(['vnetNetworkDiscovery']).includes('Auto-Discover Multiple'));
   });
 
-  it('outputs nothing for multiSubscription alone (no role to scope)', () => {
-    assert.equal(generateAzureGuide(['multiSubscription']), '');
+  it('ends with multi-subscription onboarding for multiSubscription', () => {
+    const [discovery, clientId, staticCreds] = generateAzureGuide(['vnetNetworkDiscovery', 'multiSubscription']).trim().split('\n').slice(-3);
+    assert.ok(discovery.includes('Account Preference to "Auto-Discover Multiple"') && !discovery.includes('"Single"'));
+    assert.ok(!clientId.includes('and the Subscription ID'), 'does not ask for one subscription ID');
+    assert.ok(!clientId.includes('Client Secret'));
+    assert.ok(staticCreds.includes('(Tenant ID, Client ID, Client Secret)') && staticCreds.toLowerCase().includes('infoblox portal'));
+  });
+
+  it('outputs only a hint for multiSubscription alone (no role to scope)', () => {
+    const guide = generateAzureGuide(['multiSubscription']);
+    assert.match(guide, MULTI_ONLY_HINT);
+    assert.ok(!/^\d+\./m.test(guide), 'no steps');
   });
 
   it('combines Reader and cloud forwarding custom role steps', () => {

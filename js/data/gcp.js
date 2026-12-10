@@ -164,7 +164,7 @@ const dnsReadWrite = {
     'dns.resourceRecordSets.create': 'Create DNS records in managed zones',
     'dns.resourceRecordSets.update': 'Modify existing DNS records in managed zones',
     'dns.resourceRecordSets.delete': 'Remove DNS records from managed zones',
-    'dns.changes.create': 'Submit record set changes (required for every record create, update and delete)',
+    'dns.changes.create': 'Submit record set changes (Google requires it for every record create, update and delete)',
     'dns.changes.get': 'Check the status of a submitted record set change',
     'dns.changes.list': 'Enumerate record set changes of a managed zone',
     'dns.policies.get': 'Retrieve DNS server policy configuration for inbound discovery',
@@ -230,7 +230,9 @@ const cloudForwardingOutbound = {
     'dns.resourceRecordSets.list',
     'dns.resourceRecordSets.create',
     'dns.resourceRecordSets.update',
-    'dns.resourceRecordSets.delete'
+    'dns.resourceRecordSets.delete',
+    'dns.changes.create',
+    'dns.changes.get'
   ],
   rationale: {
     'dns.projects.get': 'Read DNS project settings for zone configuration',
@@ -246,7 +248,9 @@ const cloudForwardingOutbound = {
     'dns.resourceRecordSets.list': 'Enumerate DNS records within managed zones',
     'dns.resourceRecordSets.create': 'Create DNS records in managed zones',
     'dns.resourceRecordSets.update': 'Modify existing DNS records in managed zones',
-    'dns.resourceRecordSets.delete': 'Remove DNS records from managed zones'
+    'dns.resourceRecordSets.delete': 'Remove DNS records from managed zones',
+    'dns.changes.create': 'Submit record set changes (Google requires it for every record create, update and delete)',
+    'dns.changes.get': 'Check the status of a submitted record set change'
   }
 };
 
@@ -315,7 +319,9 @@ const multiProjectOrg = {
   question: 'Discover across projects/folders/org?',
   predefinedRoles: [
     { role: 'roles/resourcemanager.organizationViewer', scope: 'organization' },
-    { role: 'roles/resourcemanager.folderViewer', scope: 'folder' }
+    // Organization level, like the custom role: bound on one folder it could
+    // not list sibling folders or projects directly under the organization
+    { role: 'roles/resourcemanager.folderViewer', scope: 'organization' }
   ],
   // The two predefined roles already hold the resource manager permissions
   customPermissions: [],
@@ -331,13 +337,12 @@ const multiProjectOrg = {
  * Keys are feature IDs, values contain customPermissions and per-permission
  * rationale. All features use custom permissions only. The sole exception
  * is multiProjectOrg, which uses predefined roles (organizationViewer,
- * folderViewer) at org/folder scope and moves the custom role to
- * organization level.
+ * folderViewer) at organization level and moves the custom role there too.
  *
  * DNS and Cloud Forwarding have sub-feature variants as separate entries.
  * Cloud Forwarding "Both" is not a separate entry — when both inbound and
  * outbound are selected, the generator functions merge and deduplicate to
- * 21 combined permissions.
+ * 23 combined permissions.
  */
 export const GCP_FEATURES = {
   assetDiscovery,
@@ -400,8 +405,16 @@ export function getGcpCustomPermissions(selectedFeatureIds) {
 
 /** Name suggested for a customer-created service account (static credentials). */
 const GCP_SERVICE_ACCOUNT_ID = 'infoblox-uddi';
-/** Service account member string for gcloud commands. */
-const GCP_SERVICE_ACCOUNT_MEMBER = 'serviceAccount:SA_EMAIL';
+/** Service account member string for gcloud commands (shell variable). */
+const GCP_SERVICE_ACCOUNT_MEMBER = 'serviceAccount:${SA_EMAIL}';
+/** Shell variables of the gcloud script: name, comment, example value. */
+const GCP_CLI_VARIABLES = [
+  ['PROJECT_ID', 'ID of the GCP project to discover', 'your-project-id'],
+  ['ORGANIZATION_ID', 'Numeric ID of the organization to discover (see: gcloud organizations list)', '123456789012'],
+  ['FOLDER_ID', 'Numeric ID of the folder to discover', '123456789012']
+];
+/** How to narrow organization-level bindings to one folder. */
+const GCP_FOLDER_HINT = 'grant roles/resourcemanager.folderViewer and the custom role on that folder and leave out roles/resourcemanager.organizationViewer';
 
 /**
  * Describe the single custom role that holds the custom permissions.
@@ -423,7 +436,8 @@ export function getGcpCustomRole(selectedFeatureIds) {
       scope: 'organization',
       roleId: 'infobloxUddiOrgCustom',
       title: 'Infoblox UDDI Organization Custom Role',
-      permissions
+      // folderViewer is bound at the same level and already grants this one
+      permissions: permissions.filter(p => p !== 'resourcemanager.projects.get')
     };
   }
   return {
@@ -437,14 +451,15 @@ export function getGcpCustomRole(selectedFeatureIds) {
 /**
  * Generate gcloud CLI commands for the selected GCP features.
  *
- * Names the service account first (the Infoblox one shown in the portal, or
- * as marked alternative a self-created one), then binds the predefined roles
- * (organization/folder level for multiProjectOrg), then creates and binds
- * the custom role at project level, or at organization level when
- * multiProjectOrg is selected.
+ * A bash script, wrapped in a subshell with "set -euo pipefail": assigns the shell variables it uses (service account email:
+ * the Infoblox one shown in the portal, or as marked alternative a
+ * self-created one), binds the predefined roles (organization level for
+ * multiProjectOrg), then creates and binds the custom role at project level,
+ * or at organization level when multiProjectOrg is selected. Command blocks
+ * are separated by a blank line.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from GCP_FEATURES
- * @returns {string} gcloud CLI commands string
+ * @returns {string} bash script with gcloud CLI commands
  */
 export function generateGcpPolicy(selectedFeatureIds) {
   const roles = getGcpRoles(selectedFeatureIds);
@@ -456,33 +471,31 @@ export function generateGcpPolicy(selectedFeatureIds) {
 
   const parts = [];
 
-  parts.push(`# SA_EMAIL is the Service Account Email shown in the Infoblox Portal
-# (Type of Access "Service Account ID + Project ID"). No key is needed.
-#
-# Alternative (static credentials): create your own service account, use its
-# email as SA_EMAIL and upload a JSON key for it in the Infoblox Portal:
-#   gcloud iam service-accounts create ${GCP_SERVICE_ACCOUNT_ID} --project=PROJECT_ID --display-name="Infoblox Universal DDI"
-#   SA_EMAIL=${GCP_SERVICE_ACCOUNT_ID}@PROJECT_ID.iam.gserviceaccount.com`);
-
   // Predefined role bindings
   const projectRoles = roles.filter(r => r.scope === 'project');
   const orgRoles = roles.filter(r => r.scope === 'organization');
   const folderRoles = roles.filter(r => r.scope === 'folder');
 
   for (const r of projectRoles) {
-    parts.push(`gcloud projects add-iam-policy-binding PROJECT_ID \\
+    parts.push(`gcloud projects add-iam-policy-binding "\${PROJECT_ID}" \\
   --member="${GCP_SERVICE_ACCOUNT_MEMBER}" \\
   --role="${r.role}"`);
   }
 
+  if (orgRoles.length > 0) {
+    parts.push(`# The bindings below cover the whole organization. To limit discovery to one
+# folder, ${GCP_FOLDER_HINT}:
+#   gcloud resource-manager folders add-iam-policy-binding <FOLDER_ID> --member=... --role=...`);
+  }
+
   for (const r of orgRoles) {
-    parts.push(`gcloud organizations add-iam-policy-binding ORG_ID \\
+    parts.push(`gcloud organizations add-iam-policy-binding "\${ORGANIZATION_ID}" \\
   --member="${GCP_SERVICE_ACCOUNT_MEMBER}" \\
   --role="${r.role}"`);
   }
 
   for (const r of folderRoles) {
-    parts.push(`gcloud resource-manager folders add-iam-policy-binding FOLDER_ID \\
+    parts.push(`gcloud resource-manager folders add-iam-policy-binding "\${FOLDER_ID}" \\
   --member="${GCP_SERVICE_ACCOUNT_MEMBER}" \\
   --role="${r.role}"`);
   }
@@ -492,29 +505,43 @@ export function generateGcpPolicy(selectedFeatureIds) {
     const permList = customRole.permissions.join(',');
     if (customRole.scope === 'organization') {
       parts.push(`gcloud iam roles create ${customRole.roleId} \\
-  --organization=ORG_ID \\
+  --organization="\${ORGANIZATION_ID}" \\
   --title="${customRole.title}" \\
   --permissions="${permList}"`);
 
-      parts.push(`# Grants the permissions in every project of the organization. To limit discovery
-# to one folder, run "gcloud resource-manager folders add-iam-policy-binding FOLDER_ID"
-# with the same --member and --role instead.
-gcloud organizations add-iam-policy-binding ORG_ID \\
+      parts.push(`gcloud organizations add-iam-policy-binding "\${ORGANIZATION_ID}" \\
   --member="${GCP_SERVICE_ACCOUNT_MEMBER}" \\
-  --role="organizations/ORG_ID/roles/${customRole.roleId}"`);
+  --role="organizations/\${ORGANIZATION_ID}/roles/${customRole.roleId}"`);
     } else {
       parts.push(`gcloud iam roles create ${customRole.roleId} \\
-  --project=PROJECT_ID \\
+  --project="\${PROJECT_ID}" \\
   --title="${customRole.title}" \\
   --permissions="${permList}"`);
 
-      parts.push(`gcloud projects add-iam-policy-binding PROJECT_ID \\
+      parts.push(`gcloud projects add-iam-policy-binding "\${PROJECT_ID}" \\
   --member="${GCP_SERVICE_ACCOUNT_MEMBER}" \\
-  --role="projects/PROJECT_ID/roles/${customRole.roleId}"`);
+  --role="projects/\${PROJECT_ID}/roles/${customRole.roleId}"`);
     }
   }
 
-  return parts.join('\n\n');
+  // Script header: assign only the shell variables the commands use
+  const commands = parts.join('\n\n');
+  // Subshell: customers paste this into an interactive shell, where a
+  // top-level "set -e" would close their terminal on the first failed step
+  const header = ['# Runs in a subshell: a failed step stops the script without closing your terminal.\n(\nset -euo pipefail'];
+  for (const [name, comment, example] of GCP_CLI_VARIABLES) {
+    if (commands.includes(`\${${name}}`)) {
+      header.push(`# ${comment}\n${name}="${example}"`);
+    }
+  }
+  header.push(`# Service Account Email shown in the Infoblox Portal (Type of Access
+# "Service Account ID + Project ID"). No key is needed.
+# Alternative (static credentials): create your own service account, put its
+# email here and upload a JSON key for it in the Infoblox Portal:
+#   gcloud iam service-accounts create ${GCP_SERVICE_ACCOUNT_ID} --project=<YOUR_PROJECT> --display-name="Infoblox Universal DDI"
+SA_EMAIL="service-account-email-from-the-infoblox-portal"`);
+
+  return [...header, commands, ')'].join('\n\n');
 }
 
 /**
@@ -581,6 +608,12 @@ export function generateGcpTerraform(selectedFeatureIds) {
 }`);
   }
 
+  if (orgRoles.length > 0) {
+    parts.push(`# The bindings below cover the whole organization. To limit discovery to one
+# folder, ${GCP_FOLDER_HINT}
+# (google_folder_iam_member with folder = "folders/<FOLDER_ID>").`);
+  }
+
   for (const r of orgRoles) {
     const safeName = r.role.replace('roles/', '').replace(/\./g, '_');
     parts.push(`resource "google_organization_iam_member" "infoblox_uddi_${safeName}" {
@@ -613,8 +646,6 @@ ${permsHcl}
   ]
 }
 
-# Grants the permissions in every project of the organization. To limit discovery
-# to one folder, use google_folder_iam_member with folder = var.folder_id instead.
 resource "google_organization_iam_member" "infoblox_uddi_org_custom" {
   org_id = var.organization_id
   role   = google_organization_iam_custom_role.infoblox_uddi_org_custom.id
@@ -699,7 +730,7 @@ export function generateGcpGuide(selectedFeatureIds) {
   // Org-level bindings
   if (orgRoles.length > 0) {
     const roleNames = orgRoles.map(r => `"${r.role}"`).join(', ');
-    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the following roles: ${roleNames}.`);
+    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the following roles: ${roleNames}. This covers the whole organization. To limit discovery to one folder, ${GCP_FOLDER_HINT}.`);
     stepNum++;
   }
 
@@ -715,7 +746,7 @@ export function generateGcpGuide(selectedFeatureIds) {
     steps.push(`${stepNum}. At the organization level, navigate to IAM & Admin > Roles and create an organization-scoped custom role named "${customRole.title}" (ID "${customRole.roleId}") with the following ${customRole.permissions.length} permissions: ${customRole.permissions.join(', ')}.`);
     stepNum++;
 
-    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the organization custom role created in the previous step. This allows discovery in every project of the organization. To narrow it, grant the role on the target folder instead of the organization.`);
+    steps.push(`${stepNum}. At the organization level in IAM & Admin > IAM, grant the service account the organization custom role created in the previous step (or on the folder, if you limited discovery to one folder).`);
     stepNum++;
   } else if (customRole) {
     steps.push(`${stepNum}. Navigate to IAM & Admin > Roles and click "Create Role". Name it "${customRole.title}" (ID "${customRole.roleId}") and add the following ${customRole.permissions.length} permissions: ${customRole.permissions.join(', ')}.`);
@@ -729,8 +760,17 @@ export function generateGcpGuide(selectedFeatureIds) {
   steps.push(`${stepNum}. Only if you created your own service account: navigate to IAM & Admin > Service Accounts, select the account, go to Keys > Add Key > Create new key (JSON) and store the key file securely. Upload it under System > Administration > Credentials > Create > Google Cloud Platform (Service Account File).`);
   stepNum++;
 
+  // Asset types this role cannot read must be excluded from discovery
+  if (selectedFeatureIds.includes('assetDiscovery') && !selectedFeatureIds.includes('internalRanges')) {
+    steps.push(`${stepNum}. In the discovery configuration, open Discovery Scope > Manage and exclude Internal Ranges: the role above does not grant the networkconnectivity.internalRanges permissions.`);
+    stepNum++;
+  }
+
   // Final step: Infoblox Portal
-  steps.push(`${stepNum}. In the Infoblox Portal, finish the discovery configuration: enter the Project ID for the service account shown in the portal, or select the credentials created from your key file.`);
+  const scopeHint = selectedFeatureIds.includes('multiProjectOrg')
+    ? ' Then select the folders and projects to discover in the discovery wizard.'
+    : '';
+  steps.push(`${stepNum}. In the Infoblox Portal, finish the discovery configuration: enter the Project ID of the GCP project to discover (with your own service account, also select the credentials created from your key file).${scopeHint}`);
 
   return steps.join('\n');
 }

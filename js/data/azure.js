@@ -292,8 +292,11 @@ export const AZURE_FEATURES = {
   multiSubscription
 };
 
-const SUBSCRIPTION_SCOPE = '/subscriptions/<SUBSCRIPTION_ID>';
-const MANAGEMENT_GROUP_SCOPE = '/providers/Microsoft.Management/managementGroups/<MANAGEMENT_GROUP_ID>';
+// Shown when Multi-Subscription is the only selected feature: there is no role to scope yet.
+const MULTI_SUBSCRIPTION_ONLY_HINT = [
+  'Multi-Subscription only changes the scope of the roles (management group instead of subscription).',
+  'Select at least one capability to generate output.'
+];
 
 /**
  * Merge and deduplicate built-in roles from selected Azure feature IDs.
@@ -348,7 +351,8 @@ export function getAzureCustomRoles(selectedFeatureIds) {
 /**
  * Generate Azure CLI commands for role assignments and custom role definitions.
  *
- * Creates the service principal first, then produces `az role assignment create`
+ * The script runs in a subshell with strict mode and takes its inputs from
+ * variables assigned at the top. It creates the service principal first, then produces `az role assignment create`
  * commands for deduplicated built-in roles and custom role JSON +
  * `az role definition create` for custom roles. With multiSubscription selected,
  * every scope and AssignableScopes entry is the management group.
@@ -360,23 +364,38 @@ export function generateAzurePolicy(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
   const customRoles = getAzureCustomRoles(selectedFeatureIds);
 
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+
   if (roles.length === 0 && customRoles.length === 0) {
-    return '';
+    return hasMultiSub ? MULTI_SUBSCRIPTION_ONLY_HINT.map(line => `# ${line}`).join('\n') : '';
   }
 
-  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
-  const scope = hasMultiSub ? MANAGEMENT_GROUP_SCOPE : SUBSCRIPTION_SCOPE;
   const parts = [];
 
+  // Subshell + strict mode: a failed step stops the script, the customer's terminal stays open
+  parts.push(`# Runs in a subshell: a failed step stops the script without closing your terminal.
+(
+set -euo pipefail`);
+
+  // Values to fill in — every later command uses these variables
+  parts.push(`# Application (client) ID shown in the Infoblox Portal (Type of Access "Client ID + Tenant ID",
+# no client secret needed), or the application (client) ID of your own app registration (static credentials).
+APPLICATION_ID="<APPLICATION_ID>"
+${hasMultiSub
+    ? `# ID (name) of the management group that contains the subscriptions to discover.
+MANAGEMENT_GROUP_ID="<MANAGEMENT_GROUP_ID>"
+SCOPE="/providers/Microsoft.Management/managementGroups/\${MANAGEMENT_GROUP_ID}"`
+    : `# ID of the Azure subscription to grant Infoblox Universal DDI access to.
+SUBSCRIPTION_ID="<SUBSCRIPTION_ID>"
+SCOPE="/subscriptions/\${SUBSCRIPTION_ID}"`}`);
+
   // Service principal — must exist before any role assignment
-  parts.push(`# Service principal for the application shown in the Infoblox Portal
-# (Type of Access "Client ID + Tenant ID", no client secret needed).
-# With your own app registration (static credentials) use its application (client) ID;
-# if you registered it in the Azure Portal, its service principal already exists: skip this command.
-az ad sp create --id "<APPLICATION_ID>"`);
+  parts.push(`# Service principal for the application; created only if it does not exist yet
+# (an app registered in the Azure Portal already has one).
+az ad sp show --id "\${APPLICATION_ID}" --output none 2>/dev/null || az ad sp create --id "\${APPLICATION_ID}"`);
 
   parts.push(`# Role assignments need the object ID of the service principal, not the application (client) ID.
-SP_OBJECT_ID=$(az ad sp show --id "<APPLICATION_ID>" --query id --output tsv)`);
+SP_OBJECT_ID=$(az ad sp show --id "\${APPLICATION_ID}" --query id --output tsv)`);
 
   if (hasMultiSub) {
     parts.push(`# Multi-Subscription: roles are created and assigned at management group scope
@@ -386,10 +405,10 @@ SP_OBJECT_ID=$(az ad sp show --id "<APPLICATION_ID>" --query id --output tsv)`);
   // Built-in role assignments
   for (const role of roles) {
     parts.push(`az role assignment create \\
-  --assignee-object-id "$SP_OBJECT_ID" \\
+  --assignee-object-id "\${SP_OBJECT_ID}" \\
   --assignee-principal-type ServicePrincipal \\
   --role "${role.name}" \\
-  --scope "${scope}"`);
+  --scope "\${SCOPE}"`);
   }
 
   // Custom roles (Cloud Inventory Viewer, Resource Group Management, Cloud Forwarding) — deduplicated
@@ -402,15 +421,17 @@ az role definition create --role-definition '{
   "Actions": [
 ${actionsJson}
   ],
-  "AssignableScopes": ["${scope}"]
+  "AssignableScopes": ["'"\${SCOPE}"'"]
 }'
 
 az role assignment create \\
-  --assignee-object-id "$SP_OBJECT_ID" \\
+  --assignee-object-id "\${SP_OBJECT_ID}" \\
   --assignee-principal-type ServicePrincipal \\
   --role "${cr.name}" \\
-  --scope "${scope}"`);
+  --scope "\${SCOPE}"`);
   }
+
+  parts.push(')');
 
   return parts.join('\n\n');
 }
@@ -430,11 +451,12 @@ export function generateAzureTerraform(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
   const customRoles = getAzureCustomRoles(selectedFeatureIds);
 
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+
   if (roles.length === 0 && customRoles.length === 0) {
-    return '';
+    return hasMultiSub ? MULTI_SUBSCRIPTION_ONLY_HINT.map(line => `# ${line}`).join('\n') : '';
   }
 
-  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
   const scope = hasMultiSub ? 'data.azurerm_management_group.target.id' : 'data.azurerm_subscription.current.id';
   const parts = [];
 
@@ -532,11 +554,12 @@ export function generateAzureGuide(selectedFeatureIds) {
   const roles = getAzureRoles(selectedFeatureIds);
   const customRoles = getAzureCustomRoles(selectedFeatureIds);
 
+  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
+
   if (roles.length === 0 && customRoles.length === 0) {
-    return '';
+    return hasMultiSub ? MULTI_SUBSCRIPTION_ONLY_HINT.join('\n') : '';
   }
 
-  const hasMultiSub = selectedFeatureIds.includes('multiSubscription');
   const scopeName = hasMultiSub ? 'management group' : 'subscription';
   const steps = [];
   let stepNum = 1;
@@ -578,8 +601,16 @@ export function generateAzureGuide(selectedFeatureIds) {
     stepNum++;
   }
 
-  // Final step: Infoblox Portal
-  steps.push(`${stepNum}. In the Infoblox Portal, finish the discovery configuration under Integrations > Discovery > Cloud: enter the Tenant ID and Subscription ID (Client ID + Tenant ID), or with static credentials first create the credential under Configure > Administration > Credentials > Create > Microsoft Azure (Tenant ID, Client ID, Client Secret) and select it.`);
+  // Final steps: Infoblox Portal, one step per credential option so their inputs stay apart
+  steps.push(`${stepNum}. Finish the discovery configuration under Integrations > Discovery > Cloud: ${hasMultiSub
+    ? 'set Account Preference to "Auto-Discover Multiple" for the multi-subscription discovery job'
+    : 'keep Account Preference "Single"'}.`);
+  stepNum++;
+  steps.push(`${stepNum}. Credential option Client ID + Tenant ID: enter the Tenant ID${hasMultiSub
+    ? '. Infoblox documents the Subscription ID input only for Account Preference "Single"'
+    : ' and the Subscription ID'}.`);
+  stepNum++;
+  steps.push(`${stepNum}. Credential option static credentials${hasMultiSub ? ' (Infoblox documents multi-subscription discovery with these)' : ''}: in the Infoblox Portal, create the credential under Configure > Administration > Credentials > Create > Microsoft Azure (Tenant ID, Client ID, Client Secret) and select it in the discovery configuration.`);
 
   return steps.join('\n');
 }

@@ -78,11 +78,11 @@ describe('getGcpRoles', () => {
     assert.deepStrictEqual(result, []);
   });
 
-  it('returns 2 org/folder roles for multiProjectOrg', () => {
+  it('returns 2 organization-level roles for multiProjectOrg', () => {
     const result = getGcpRoles(['multiProjectOrg']);
     assert.equal(result.length, 2);
     const scopes = result.map(r => r.scope).sort();
-    assert.deepStrictEqual(scopes, ['folder', 'organization']);
+    assert.deepStrictEqual(scopes, ['organization', 'organization']);
   });
 
   it('returns only 2 roles for all features combined (multiProjectOrg only)', () => {
@@ -116,14 +116,23 @@ describe('getGcpCustomPermissions', () => {
     assert.equal(result.length, 10);
   });
 
-  it('returns exactly 14 permissions for cloudForwardingOutbound', () => {
+  it('returns exactly 16 permissions for cloudForwardingOutbound', () => {
     const result = getGcpCustomPermissions(['cloudForwardingOutbound']);
-    assert.equal(result.length, 14);
+    assert.equal(result.length, 16);
   });
 
-  it('returns exactly 21 unique permissions for inbound + outbound combined', () => {
+  it('returns exactly 23 unique permissions for inbound + outbound combined', () => {
     const result = getGcpCustomPermissions(['cloudForwardingInbound', 'cloudForwardingOutbound']);
-    assert.equal(result.length, 21);
+    assert.equal(result.length, 23);
+  });
+
+  it('grants dns.changes.create with every record set write permission', () => {
+    for (const [id, feature] of Object.entries(GCP_FEATURES)) {
+      const writes = feature.customPermissions.some(p => /^dns\.resourceRecordSets\.(create|update|delete)$/.test(p));
+      if (!writes) continue;
+      assert.ok(feature.customPermissions.includes('dns.changes.create'), id);
+      assert.match(feature.rationale['dns.changes.create'], /Google requires/, id);
+    }
   });
 
   it('returns exactly 27 permissions for assetDiscovery', () => {
@@ -224,10 +233,11 @@ describe('generateGcpPolicy', () => {
     assert.ok(!result.includes('roles/compute.networkViewer'));
   });
 
-  it('includes organization and folder commands for multiProjectOrg', () => {
+  it('binds both roles at organization level for multiProjectOrg, folder only as a comment', () => {
     const result = generateGcpPolicy(['multiProjectOrg']);
-    assert.ok(result.includes('organizations add-iam-policy-binding'));
-    assert.ok(result.includes('folders add-iam-policy-binding') || result.includes('resource-manager folders add-iam-policy-binding'));
+    assert.equal(result.split('\ngcloud organizations add-iam-policy-binding').length - 1, 2);
+    assert.ok(!result.includes('\ngcloud resource-manager folders'));
+    assert.match(result, /\n#   gcloud resource-manager folders add-iam-policy-binding/);
   });
 
   it('includes predefined role binding only for multiProjectOrg', () => {
@@ -268,7 +278,9 @@ describe('generateGcpTerraform', () => {
   it('includes google_organization_iam_member for multiProjectOrg', () => {
     const result = generateGcpTerraform(['multiProjectOrg']);
     assert.ok(result.includes('google_organization_iam_member'));
-    assert.ok(result.includes('google_folder_iam_member'));
+    assert.ok(!result.includes('resource "google_folder_iam_member"'));
+    assert.ok(!result.includes('folder_id'));
+    assert.match(result, /\n# \(google_folder_iam_member /);
     assert.ok(!result.includes('google_project_iam_custom_role'));
   });
 
@@ -304,8 +316,8 @@ describe('generateGcpTerraform', () => {
 describe('GCP multiProjectOrg scope', () => {
   // Resource manager permissions of the predefined roles we bind, per level
   const PREDEFINED = {
-    organization: ['resourcemanager.organizations.get'],
-    folder: [
+    'roles/resourcemanager.organizationViewer': ['resourcemanager.organizations.get'],
+    'roles/resourcemanager.folderViewer': [
       'resourcemanager.folders.get',
       'resourcemanager.folders.list',
       'resourcemanager.projects.get',
@@ -313,9 +325,30 @@ describe('GCP multiProjectOrg scope', () => {
     ]
   };
 
+  it('grants folders.list / projects.list at the level where the asset role is bound', () => {
+    for (const ids of SELECTIONS.filter(s => s.includes('multiProjectOrg'))) {
+      const listing = getGcpRoles(ids).find(r => PREDEFINED[r.role].includes('resourcemanager.projects.list'));
+      assert.ok(PREDEFINED[listing.role].includes('resourcemanager.folders.list'));
+      const summary = JSON.parse(buildGcpPolicySummary(ids));
+      for (const customRole of summary.customRoles) {
+        assert.equal(listing.scope, customRole.scope, ids.join(','));
+      }
+      // Same target in the rendered output: every binding is on the organization
+      const cli = generateGcpPolicy(ids);
+      const targets = [...cli.matchAll(/^gcloud (.+) add-iam-policy-binding (\S+)/gm)].map(m => m[1] + ' ' + m[2]);
+      assert.deepStrictEqual([...new Set(targets)], ['organizations "${ORGANIZATION_ID}"'], ids.join(','));
+      const terraform = generateGcpTerraform(ids);
+      const members = [...terraform.matchAll(/^resource "(google_\w+_iam_member)"/gm)].map(m => m[1]);
+      assert.deepStrictEqual([...new Set(members)], ['google_organization_iam_member'], ids.join(','));
+      assert.ok(generateGcpGuide(ids).includes('To limit discovery to one folder'));
+    }
+  });
+
   it('puts the discovery permissions in an organization role bound at organization level', () => {
     const ids = ['multiProjectOrg', 'assetDiscovery', 'dnsReadOnly'];
-    const expected = getGcpCustomPermissions(['assetDiscovery', 'dnsReadOnly']);
+    // resourcemanager.projects.get comes with folderViewer at the same level
+    const expected = getGcpCustomPermissions(['assetDiscovery', 'dnsReadOnly'])
+      .filter(p => p !== 'resourcemanager.projects.get');
 
     const terraform = generateGcpTerraform(ids);
     assert.deepStrictEqual(terraformPermissions(terraform), expected);
@@ -326,15 +359,15 @@ describe('GCP multiProjectOrg scope', () => {
 
     const cli = generateGcpPolicy(ids);
     assert.deepStrictEqual(gcloudPermissions(cli), expected);
-    assert.ok(cli.includes('--organization=ORG_ID'));
-    assert.ok(!cli.includes('--project=PROJECT_ID \\\n  --title'));
+    assert.ok(cli.includes('--organization="${ORGANIZATION_ID}"'));
+    assert.ok(!cli.includes('PROJECT_ID'));
     assert.ok(!cli.includes('gcloud projects add-iam-policy-binding'));
-    assert.match(cli, /gcloud organizations add-iam-policy-binding ORG_ID \\\n  --member="serviceAccount:SA_EMAIL" \\\n  --role="organizations\/ORG_ID\/roles\/infobloxUddiOrgCustom"/);
+    assert.match(cli, /gcloud organizations add-iam-policy-binding "\$\{ORGANIZATION_ID\}" \\\n  --member="serviceAccount:\$\{SA_EMAIL\}" \\\n  --role="organizations\/\$\{ORGANIZATION_ID\}\/roles\/infobloxUddiOrgCustom"/);
 
     const guide = generateGcpGuide(ids);
     assert.ok(guide.includes('organization-scoped custom role'));
     assert.ok(guide.includes('compute.instances.list'));
-    assert.ok(guide.toLowerCase().includes('folder instead of the organization'));
+    assert.ok(guide.includes('To limit discovery to one folder'));
   });
 
   it('keeps the project-level role without multiProjectOrg', () => {
@@ -343,8 +376,8 @@ describe('GCP multiProjectOrg scope', () => {
     assert.ok(terraform.includes('resource "google_project_iam_custom_role"'));
     assert.ok(!terraform.includes('organization'));
     const cli = generateGcpPolicy(ids);
-    assert.ok(cli.includes('--project=PROJECT_ID'));
-    assert.ok(!cli.includes('ORG_ID'));
+    assert.ok(cli.includes('--project="${PROJECT_ID}"'));
+    assert.ok(!cli.includes('ORGANIZATION_ID'));
   });
 
   it('does not repeat a bound predefined role\'s permissions in the custom role at the same level', () => {
@@ -354,7 +387,7 @@ describe('GCP multiProjectOrg scope', () => {
       if (!summary) continue;
       for (const customRole of JSON.parse(summary).customRoles) {
         for (const role of roles.filter(r => r.scope === customRole.scope)) {
-          for (const perm of PREDEFINED[role.scope]) {
+          for (const perm of PREDEFINED[role.role]) {
             assert.ok(!customRole.permissions.includes(perm), `${perm} is already in ${role.role}`);
           }
         }
@@ -382,8 +415,11 @@ describe('GCP output consistency', () => {
       const summaryPerms = summary.customRoles.flatMap(r => r.permissions).sort();
       assert.deepStrictEqual(summaryPerms, terraformPermissions(generateGcpTerraform(ids)), ids.join(','));
       assert.deepStrictEqual(summaryPerms, gcloudPermissions(generateGcpPolicy(ids)), ids.join(','));
-      // The badge shows getGcpRoles().length + getGcpCustomPermissions().length
-      assert.equal(summaryPerms.length, getGcpCustomPermissions(ids).length, ids.join(','));
+      // The badge counts the roles plus the permissions of this custom role;
+      // with multiProjectOrg, folderViewer brings resourcemanager.projects.get
+      const expected = getGcpCustomPermissions(ids)
+        .filter(p => !(ids.includes('multiProjectOrg') && p === 'resourcemanager.projects.get'));
+      assert.deepStrictEqual(summaryPerms, expected, ids.join(','));
       assert.equal(summary.predefinedRoles.length, getGcpRoles(ids).length, ids.join(','));
     }
   });
@@ -409,6 +445,26 @@ describe('GCP output consistency', () => {
     const createLine = cli.split('\n').find(line => line.includes('gcloud iam service-accounts create'));
     assert.ok(createLine.startsWith('#'), 'own service account is the commented alternative');
     assert.ok(cli.slice(0, create).includes('Alternative'));
+  });
+
+  it('is a subshell script in strict mode that assigns every variable it uses', () => {
+    for (const ids of SELECTIONS) {
+      for (const cli of [generateGcpPolicy(ids), buildAnnotatedGcpCli(ids)]) {
+        const lines = cli.split('\n');
+        assert.match(lines[0], /^# .*subshell/, ids.join(','));
+        assert.deepStrictEqual(lines.slice(1, 3), ['(', 'set -euo pipefail'], ids.join(','));
+        assert.equal(lines.at(-1), ')', ids.join(','));
+        assert.equal(lines.filter(l => l === '(' || l === ')').length, 2, ids.join(','));
+        const code = lines.filter(l => !l.startsWith('#')).join('\n');
+        const assigned = [...code.matchAll(/^([A-Z_]+)="[^"]+"$/gm)].map(m => m[1]).sort();
+        const used = [...new Set([...code.matchAll(/\$\{([A-Z_]+)\}/g)].map(m => m[1]))].sort();
+        assert.deepStrictEqual(assigned, used, ids.join(','));
+        assert.ok(code.indexOf('SA_EMAIL="') < code.indexOf('gcloud '), ids.join(','));
+        // No bare placeholder word is left as a literal argument
+        const commands = code.replace(/^[A-Z_]+="[^"]+"$/gm, '').replace(/\$\{[A-Z_]+\}/g, '');
+        assert.doesNotMatch(commands, /\b[A-Z][A-Z_]*_(ID|EMAIL)\b|<[^>]*>/, ids.join(','));
+      }
+    }
   });
 });
 
@@ -446,6 +502,21 @@ describe('generateGcpGuide', () => {
       assert.equal(guide.split('gcloud services enable').length - 1, 1, ids.join(','));
       assert.match(guide, /gcloud services enable( \S+\.googleapis\.com)+ --project=PROJECT_ID\./, ids.join(','));
     }
+  });
+
+  it('asks for the project to discover, and for the folders/projects with multiProjectOrg', () => {
+    const last = ids => generateGcpGuide(ids).split('\n').at(-1);
+    assert.ok(last(['dnsReadOnly']).includes('Project ID of the GCP project to discover'));
+    assert.ok(!last(['dnsReadOnly']).includes('folders and projects'));
+    assert.ok(last(['multiProjectOrg', 'dnsReadOnly']).includes('select the folders and projects to discover'));
+    assert.ok(!generateGcpGuide(ALL_IDS).includes('for the service account shown in the portal'));
+  });
+
+  it('tells to exclude Internal Ranges only when asset discovery lacks their permissions', () => {
+    const step = 'exclude Internal Ranges';
+    assert.ok(generateGcpGuide(['assetDiscovery']).includes(step));
+    assert.ok(!generateGcpGuide(['assetDiscovery', 'internalRanges']).includes(step));
+    assert.ok(!generateGcpGuide(['dnsReadOnly']).includes(step));
   });
 
   it('includes Infoblox Portal configuration step', () => {

@@ -287,7 +287,7 @@ function renderPolicySizeWarning(providerId, policyText) {
   const warning = existing || document.createElement('div');
   warning.className = 'output__size-warning';
 
-  if (length >= AWS_POLICY_SIZE_LIMIT) {
+  if (length > AWS_POLICY_SIZE_LIMIT) {
     warning.classList.add('output__size-warning--exceeded');
     warning.innerHTML = `\u26A0 Policy size: ${length.toLocaleString()} / 6,144 characters \u2014 EXCEEDS AWS managed policy limit!`;
   } else {
@@ -410,8 +410,9 @@ export function updateBadge(providerId, features) {
       }
     }
   } else if (providerId === 'gcp') {
+    const gcpCustomRole = getGcpCustomRole(selectedIds);
     count = getGcpRoles(selectedIds).length;
-    count += getGcpCustomPermissions(selectedIds).length;
+    count += gcpCustomRole ? gcpCustomRole.permissions.length : 0;
   }
 
   badge.textContent = `${count} permissions`;

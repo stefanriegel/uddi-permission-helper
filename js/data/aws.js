@@ -751,9 +751,14 @@ export function generateAwsCli(selectedFeatureIds) {
     return '';
   }
 
-  parts.push(hasMultiAccount
+  // Strict mode in a subshell: a failed step (for example create-role on an existing role)
+  // stops the script, and a pasted script does not close the customer's terminal.
+  parts.push(`${hasMultiAccount
     ? '# Run these commands in every AWS account that Infoblox should discover.'
-    : '# Run these commands in the AWS account that Infoblox should discover.');
+    : '# Run these commands in the AWS account that Infoblox should discover.'}
+# Runs in a subshell so a failed step stops the script without closing your terminal.
+(
+set -euo pipefail`);
 
   if (actions.length > 0) {
     const policyJson = generateAwsPolicy(selectedFeatureIds);
@@ -772,6 +777,7 @@ POLICY_ARN=$(aws iam create-policy \\
   parts.push(`# Create the role that Infoblox assumes. The role name ${AWS_DISCOVERY_ROLE_NAME} is mandatory and case-sensitive.
 # Replace <YOUR_EXTERNAL_ID> with the External ID from the Infoblox Portal and
 # confirm there that the Principal ID is 902917483333.
+# If the role already exists, check that its trust policy matches the one below before attaching.
 cat > infoblox-uddi-discovery-trust-policy.json <<'EOF'
 ${JSON.stringify(multiAccount.policies[0].document, null, 2)}
 EOF
@@ -795,7 +801,7 @@ aws iam attach-role-policy \\
 #   --policy-arn "arn:aws:iam::aws:policy/AWSOrganizationsReadOnlyAccess"`);
   }
 
-  return parts.join('\n\n');
+  return `${parts.join('\n\n')}\n)`;
 }
 
 /**
@@ -942,13 +948,16 @@ export function generateAwsGuide(selectedFeatureIds) {
     if (actions.length > 0) {
       steps.push(`${stepNum}. Attach the "InfobloxUDDI-Discovery" policy to the role.`);
       stepNum++;
+    } else {
+      steps.push(`${stepNum}. Attach a permissions policy to the role. This selection only sets up the role trust in each account; discovery still needs the permissions policy (select the capabilities you use to generate it, or attach your existing discovery policy).`);
+      stepNum++;
     }
     if (hasMultiAccount) {
       steps.push(`${stepNum}. Repeat the steps above in every AWS account that Infoblox should discover, with the same role name, Principal ID and External ID.`);
       stepNum++;
       steps.push(`${stepNum}. Configure every account role ARN in the Infoblox Portal under cloud provider settings.`);
       stepNum++;
-      steps.push(`${stepNum}. Optional, parent (management) account only: if Infoblox should discover the sub-accounts automatically instead of you entering every account role ARN, also attach the AWS managed policy "AWSOrganizationsReadOnlyAccess" to the role in the parent account.`);
+      steps.push(`${stepNum}. Optional, parent (management) account only: if you use "Auto-Discover Multiple" in the Infoblox Portal, so that Infoblox discovers the sub-accounts automatically instead of you entering every account role ARN, also attach the AWS managed policy "AWSOrganizationsReadOnlyAccess" to the role in the parent account. Infoblox also requires a delegation policy at the AWS Organizations level that specifies the parent account.`);
       stepNum++;
     } else {
       steps.push(`${stepNum}. Copy the role ARN and configure it in the Infoblox Portal under cloud provider settings.`);
