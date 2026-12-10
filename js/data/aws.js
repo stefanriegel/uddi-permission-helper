@@ -328,9 +328,13 @@ const s3BucketVisibility = {
   actions: [
     's3:ListAllMyBuckets',
     's3:GetBucketPolicy',
-    's3:GetBucketPublicAccessBlock'
+    's3:GetBucketPublicAccessBlock',
+    'route53:ListHostedZones',
+    'route53:ListResourceRecordSets'
   ],
   rationale: {
+    'route53:ListHostedZones': 'List hosted zones to correlate DNS records with buckets (dangling DNS detection)',
+    'route53:ListResourceRecordSets': 'Read DNS records that point to S3 buckets (dangling DNS detection)',
     's3:GetBucketLocation': 'Read the region of each bucket',
     's3:GetBucketAcl': 'Read bucket ACLs for exposure detection',
     's3:GetBucketPolicyStatus': 'Check whether a bucket policy makes the bucket public',
@@ -690,22 +694,41 @@ const AWS_FEATURE_STATEMENTS = {
   ec2Networking: ['SecurityGroupReadOnly', 'StorageVolumeReadOnly', 'LoadBalancerReadOnly', 'CloudWatchReadOnly'],
   s3BucketVisibility: ['S3BucketMetadataReadOnly'],
   dnsRoute53ReadOnly: ['Route53ReadOnly'],
-  dnsRoute53Bidirectional: ['Route53ReadOnly'],
+  dnsRoute53Bidirectional: [],
   cloudForwardingDiscovery: ['Route53ResolverReadOnly'],
   cloudForwardingFull: ['Route53ResolverReadOnly']
 };
 
-// Names for the guide step that lists the asset categories a selection leaves out
-// (Route 53 and Resolver are DNS sync, not asset types of the discovery job).
-const AWS_STATEMENT_ASSETS = {
-  S3BucketMetadataReadOnly: 'S3 buckets',
-  VPCSubnetRouteReadOnly: 'VPCs, subnets, gateways and routing',
-  IPAMReadOnly: 'AWS IPAM',
-  SecurityGroupReadOnly: 'security groups and EC2 instances',
-  StorageVolumeReadOnly: 'EBS volumes and snapshots',
-  LoadBalancerReadOnly: 'load balancers',
-  DirectConnectReadOnly: 'Direct Connect',
-  CloudWatchReadOnly: 'CloudWatch metrics'
+// Asset types of the vendor per-asset table and the actions each one needs, for the
+// guide step that lists what a selection leaves out. Route 53 and Resolver rows are DNS
+// capabilities, not asset types; ec2:DescribeRouteTables counts for Route Tables only.
+const AWS_ASSET_TYPE_ACTIONS = {
+  'Security Groups': ['ec2:DescribeSecurityGroups', 'ec2:DescribeSecurityGroupRules', 'ec2:DescribeSecurityGroupReferences', 'ec2:DescribeStaleSecurityGroups'],
+  'VPC': ['ec2:DescribeVpcs', 'ec2:DescribeVpcAttribute', 'ec2:DescribeVpcPeeringConnections', 'ec2:DescribeNetworkAcls'],
+  'Subnet': ['ec2:DescribeSubnets', 'ec2:DescribeAvailabilityZones'],
+  'Internet Gateways': ['ec2:DescribeInternetGateways', 'ec2:DescribeEgressOnlyInternetGateways'],
+  'NAT Gateways': ['ec2:DescribeNatGateways'],
+  'Transit Gateways': ['ec2:DescribeTransitGateways', 'ec2:DescribeTransitGatewayVpcAttachments', 'ec2:DescribeTransitGatewayPeeringAttachments'],
+  'Elastic IP Addresses': ['ec2:DescribeAddresses'],
+  'Route Tables': ['ec2:DescribeRouteTables'],
+  'Network Interfaces': ['ec2:DescribeNetworkInterfaces'],
+  'VPC Endpoints': ['ec2:DescribeVpcEndpoints'],
+  'VPN Connection': ['ec2:DescribeVpnConnections'],
+  'VPN Gateway': ['ec2:DescribeVpnGateways'],
+  'Customer Gateway': ['ec2:DescribeCustomerGateways'],
+  'EBS Volumes': ['ec2:DescribeVolumes', 'ec2:DescribeVolumeStatus', 'ec2:DescribeSnapshots', 'ec2:DescribeSnapshotAttribute'],
+  'Direct Connect Gateway': ['directconnect:DescribeDirectConnectGateways', 'directconnect:DescribeDirectConnectGatewayAttachments', 'directconnect:DescribeConnections', 'directconnect:DescribeVirtualInterfaces'],
+  'S3 Buckets': ['s3:ListAllMyBuckets', 's3:GetBucketLocation'],
+  'S3 Bucket Public Access Blocks': ['s3:GetBucketPublicAccessBlock'],
+  'S3 Bucket Policies': ['s3:GetBucketPolicy', 's3:GetBucketPolicyStatus', 's3:GetBucketAcl', 's3:GetBucketWebsite'],
+  'Elastic LoadBalancer': ['elasticloadbalancing:DescribeLoadBalancers', 'elasticloadbalancing:DescribeLoadBalancerAttributes'],
+  'Listeners': ['elasticloadbalancing:DescribeListeners', 'elasticloadbalancing:DescribeRules'],
+  'Target Groups': ['elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTargetHealth'],
+  'Instances': ['ec2:DescribeInstances', 'ec2:DescribeRegions'],
+  'Metrics': ['cloudwatch:ListMetrics', 'cloudwatch:GetMetricStatistics', 'cloudwatch:GetMetricData'],
+  'IPAMs': ['ec2:DescribeIpams'],
+  'Scopes': ['ec2:DescribeIpamScopes', 'ec2:DescribeIpamResourceDiscoveries'],
+  'Pools': ['ec2:DescribeIpamPools', 'ec2:GetIpamPoolCidrs', 'ec2:GetIpamPoolAllocations', 'ec2:GetIpamResourceCidrs']
 };
 
 /**
@@ -1018,11 +1041,10 @@ export function generateAwsGuide(selectedFeatureIds) {
       stepNum++;
     }
     // Infoblox: resources left out of the policy must also be excluded in the discovery job.
-    const excluded = AWS_READ_ONLY_POLICY_STATEMENTS
-      .filter(statement => AWS_STATEMENT_ASSETS[statement.Sid] && !statement.Action.every(action => actions.includes(action)))
-      .map(statement => AWS_STATEMENT_ASSETS[statement.Sid]);
+    const excluded = Object.keys(AWS_ASSET_TYPE_ACTIONS)
+      .filter(asset => !AWS_ASSET_TYPE_ACTIONS[asset].every(action => actions.includes(action)));
     if (excluded.length > 0 && selectedFeatureIds.some(id => AWS_FEATURES[id]?.product === 'assetInsight')) {
-      steps.push(`${stepNum}. In the discovery job in the Infoblox Portal, open "Excluded Asset Types" and exclude the asset types this policy does not grant: ${excluded.join('; ')}.`);
+      steps.push(`${stepNum}. In the discovery job in the Infoblox Portal, open "Excluded Asset Types" and exclude the asset types this policy does not grant: ${excluded.join(', ')}.`);
       stepNum++;
     }
   }

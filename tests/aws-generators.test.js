@@ -50,12 +50,12 @@ describe('getAwsActions', () => {
       [...new Set(statementActions(['VPCSubnetRouteReadOnly', 'IPAMReadOnly', 'DirectConnectReadOnly']))].sort()
     );
     assert.deepStrictEqual(
-      getAwsActions(['s3BucketVisibility']),
-      ['ec2:DescribeRegions', ...statementActions(['S3BucketMetadataReadOnly'])].sort()
+      getAwsActions(['cloudForwardingDiscovery']),
+      ['ec2:DescribeRegions', 'ec2:DescribeSubnets', 'ec2:DescribeVpcs', ...statementActions(['Route53ResolverReadOnly'])].sort()
     );
     assert.deepStrictEqual(
       JSON.parse(generateAwsPolicy(['s3BucketVisibility'])).Statement.map(statement => [statement.Sid, statement.Action.length]),
-      [['S3BucketMetadataReadOnly', 7], ['VPCSubnetRouteReadOnly', 1]]
+      [['S3BucketMetadataReadOnly', 7], ['VPCSubnetRouteReadOnly', 1], ['Route53ReadOnly', 2]]
     );
   });
 
@@ -73,6 +73,23 @@ describe('getAwsActions', () => {
       'route53:ListTagsForResources'
     ]);
     assert.ok(!result.some(action => /^(s3|directconnect|cloudwatch):|^ec2:DescribeInstances$/.test(action)));
+  });
+
+  it('gives S3 Bucket Visibility alone the two Route 53 reads that dangling DNS detection needs', () => {
+    const result = getAwsActions(['s3BucketVisibility']);
+
+    assert.equal(result.length, 10);
+    assert.ok(result.includes('route53:ListHostedZones'));
+    assert.ok(result.includes('route53:ListResourceRecordSets'));
+    assert.equal(result.filter(action => action.startsWith('route53:')).length, 2);
+  });
+
+  it('gives bidirectional DNS alone only its own documented actions', () => {
+    const result = getAwsActions(['dnsRoute53Bidirectional']);
+
+    assert.deepStrictEqual(result, [...AWS_FEATURES.dnsRoute53Bidirectional.actions].sort());
+    assert.ok(result.includes('ec2:DescribeRegions'));
+    assert.ok(!result.some(action => /HealthCheck/.test(action)));
   });
 
   it('assigns every documented read-only action to at least one capability', () => {
@@ -99,9 +116,9 @@ describe('getAwsActions', () => {
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
   });
 
-  it('adds the Route 53 statement and the bidirectional DNS management actions', () => {
+  it('adds only the documented bidirectional DNS actions', () => {
     const result = getAwsActions(['vpcIpamDiscovery', 'dnsRoute53Bidirectional']);
-    assert.equal(result.length, 45);
+    assert.equal(result.length, 43);
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
   });
 
@@ -325,8 +342,8 @@ describe('generateAwsPolicy', () => {
     const parsed = JSON.parse(json);
     const actions = parsed.Statement.flatMap(statement => statement.Action);
     assert.equal(parsed.Statement.length, 5);
-    assert.equal(actions.length, 45);
-    assert.equal(new Set(actions).size, 45);
+    assert.equal(actions.length, 43);
+    assert.equal(new Set(actions).size, 43);
   });
 
   it('never emits a policy with an empty Action list', () => {
@@ -358,7 +375,7 @@ describe('generateAwsPolicy', () => {
       statement => statement.Sid === 'S3BucketMetadataReadOnly'
     );
 
-    assert.equal(parsed.Statement.length, 2);
+    assert.equal(parsed.Statement.length, 3);
     assert.equal(s3Statement.Action.length, 7);
     assert.equal(s3Statement.Resource, '*');
   });
@@ -366,8 +383,8 @@ describe('generateAwsPolicy', () => {
   it('mixed read-only features produce one policy with only their statements', () => {
     const json = generateAwsPolicy(['vpcIpamDiscovery', 's3BucketVisibility']);
     const parsed = JSON.parse(json);
-    assert.equal(parsed.Statement.length, 4);
-    assert.equal(parsed.Statement.flatMap(statement => statement.Action).length, 39);
+    assert.equal(parsed.Statement.length, 5);
+    assert.equal(parsed.Statement.flatMap(statement => statement.Action).length, 41);
   });
 });
 
@@ -525,19 +542,33 @@ describe('generateAwsTerraform', () => {
 // --- generateAwsGuide ---
 
 describe('generateAwsGuide', () => {
-  it('tells Asset Insights users to exclude the asset types the policy leaves out', () => {
-    const exclusion = ids => generateAwsGuide(ids).split('\n').filter(step => step.includes('"Excluded Asset Types"'));
+  it('tells Asset Insights users to exclude exactly the asset types the policy does not grant', () => {
+    const excluded = ids => {
+      const steps = generateAwsGuide(ids).split('\n').filter(step => step.includes('"Excluded Asset Types"'));
+      assert.ok(steps.length <= 1);
+      return steps.length === 0 ? null : steps[0].split('does not grant: ')[1].replace(/\.$/, '').split(', ');
+    };
 
-    const s3Only = exclusion(['s3BucketVisibility']);
-    assert.equal(s3Only.length, 1);
-    assert.ok(s3Only[0].includes('security groups and EC2 instances'));
-    assert.ok(s3Only[0].includes('Direct Connect'));
-    assert.ok(!s3Only[0].includes('S3 buckets'));
-    assert.ok(exclusion(['vpcIpamDiscovery', 'multiAccount'])[0].includes('S3 buckets'));
+    const s3Only = excluded(['s3BucketVisibility']);
+    assert.ok(s3Only.includes('Network Interfaces'));
+    assert.ok(s3Only.includes('Instances'));
+    assert.ok(!s3Only.some(asset => asset.startsWith('S3 ')));
 
-    assert.deepStrictEqual(exclusion(['vpcIpamDiscovery', 'ec2Networking', 's3BucketVisibility']), []);
-    assert.deepStrictEqual(exclusion(['dnsRoute53ReadOnly']), []);
-    assert.deepStrictEqual(exclusion(['multiAccount']), []);
+    const ec2Only = excluded(['ec2Networking']);
+    assert.ok(!ec2Only.includes('Network Interfaces'));
+    assert.ok(ec2Only.includes('VPC'));
+    assert.ok(ec2Only.includes('S3 Bucket Policies'));
+
+    const s3AndForwarding = excluded(['s3BucketVisibility', 'cloudForwardingFull']);
+    assert.ok(!s3AndForwarding.includes('Subnet'));
+    assert.ok(!s3AndForwarding.includes('Network Interfaces'));
+    assert.ok(s3AndForwarding.includes('VPC'));
+
+    assert.ok(excluded(['vpcIpamDiscovery', 'multiAccount']).includes('S3 Buckets'));
+    assert.equal(excluded(AWS_READ_FEATURE_IDS), null);
+    assert.equal(excluded(['vpcIpamDiscovery', 'ec2Networking', 's3BucketVisibility']), null);
+    assert.equal(excluded(['dnsRoute53ReadOnly']), null);
+    assert.equal(excluded(['multiAccount']), null);
   });
 
   it('returns numbered steps for standard features', () => {
