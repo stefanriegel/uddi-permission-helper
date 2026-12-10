@@ -8,7 +8,7 @@
 
 import { AWS_FEATURES, getAwsActions, generateAwsPolicy, generateAwsCli, generateAwsTerraform, generateAwsGuide } from './data/aws.js';
 import { AZURE_FEATURES, getAzureRoles, getAzureCustomRoles, generateAzurePolicy, generateAzureTerraform, generateAzureGuide } from './data/azure.js';
-import { GCP_FEATURES, getGcpRoles, getGcpCustomPermissions, generateGcpPolicy, generateGcpTerraform, generateGcpGuide } from './data/gcp.js';
+import { GCP_FEATURES, getGcpRoles, getGcpCustomPermissions, getGcpCustomRole, generateGcpPolicy, generateGcpTerraform, generateGcpGuide } from './data/gcp.js';
 
 /** AWS managed policy character limit */
 const AWS_POLICY_SIZE_LIMIT = 6144;
@@ -72,20 +72,8 @@ export function buildAnnotatedAwsPolicy(selectedIds) {
  * @returns {string} AWS CLI commands with comment headers
  */
 function buildAnnotatedAwsCli(selectedIds) {
-  const rawOutput = generateAwsCli(selectedIds);
-  if (!rawOutput) return '';
-
-  const sections = [];
-
-  if (getAwsActions(selectedIds).length > 0) {
-    sections.push('# Create and attach the AWS managed policy for the selected discovery permissions');
-  }
-
-  if (selectedIds.includes('multiAccount')) {
-    sections.push('# Create the directly trusted discovery role in each configured AWS account');
-  }
-
-  return sections.length > 0 ? `${sections.join('\n')}\n\n${rawOutput}` : rawOutput;
+  // The generator already labels every step.
+  return generateAwsCli(selectedIds);
 }
 
 /**
@@ -108,11 +96,11 @@ function buildAzurePolicySummary(selectedIds) {
     assignmentModel: 'rbac',
     builtInRoles: builtInRoles.map(role => ({
       name: role.name,
-      scope: role.scope
+      scope: includesMultiSubscription ? 'managementGroup' : role.scope
     })),
     customRoles: customRoles.map(role => ({
       name: role.name,
-      scope: role.scope,
+      scope: includesMultiSubscription ? 'managementGroup' : role.scope,
       permissions: [...role.permissions].sort()
     })),
     guidance: includesMultiSubscription ? [
@@ -196,16 +184,12 @@ function buildAnnotatedAzureCli(selectedIds) {
  * @param {string[]} selectedIds
  * @returns {string}
  */
-function buildGcpPolicySummary(selectedIds) {
+export function buildGcpPolicySummary(selectedIds) {
   const predefinedRoles = getGcpRoles(selectedIds);
-  const allCustomPermissions = getGcpCustomPermissions(selectedIds);
-  const organizationCustomPermissions = selectedIds.includes('multiProjectOrg')
-    ? [...GCP_FEATURES.multiProjectOrg.customPermissions].sort()
-    : [];
-  const organizationPermissionSet = new Set(organizationCustomPermissions);
-  const projectCustomPermissions = allCustomPermissions.filter(permission => !organizationPermissionSet.has(permission));
+  // Same role the gcloud and Terraform generators create
+  const customRole = getGcpCustomRole(selectedIds);
 
-  if (predefinedRoles.length === 0 && organizationCustomPermissions.length === 0 && projectCustomPermissions.length === 0) {
+  if (predefinedRoles.length === 0 && !customRole) {
     return '';
   }
 
@@ -219,19 +203,12 @@ function buildGcpPolicySummary(selectedIds) {
     customRoles: []
   };
 
-  if (organizationCustomPermissions.length > 0) {
+  if (customRole) {
     summary.customRoles.push({
-      scope: 'organization',
-      title: 'Infoblox UDDI Organization Custom Role',
-      permissions: organizationCustomPermissions
-    });
-  }
-
-  if (projectCustomPermissions.length > 0) {
-    summary.customRoles.push({
-      scope: 'project',
-      title: 'Infoblox UDDI Custom Role',
-      permissions: projectCustomPermissions
+      scope: customRole.scope,
+      roleId: customRole.roleId,
+      title: customRole.title,
+      permissions: customRole.permissions
     });
   }
 
@@ -244,7 +221,7 @@ function buildGcpPolicySummary(selectedIds) {
  * @param {string[]} selectedIds - Selected feature IDs
  * @returns {string} gcloud commands with # rationale comments
  */
-function buildAnnotatedGcpCli(selectedIds) {
+export function buildAnnotatedGcpCli(selectedIds) {
   const rawOutput = generateGcpPolicy(selectedIds);
   if (!rawOutput) return '';
 
@@ -259,29 +236,21 @@ function buildAnnotatedGcpCli(selectedIds) {
     }
   }
 
-  // Insert rationale before each gcloud command
-  const lines = rawOutput.split('\n');
+  // Insert rationale before each gcloud command block (blocks are separated
+  // by a blank line), using the role of that block only
   const annotated = [];
-  for (const line of lines) {
-    if (line.startsWith('gcloud projects add-iam-policy-binding') || line.startsWith('gcloud organizations add-iam-policy-binding') || line.startsWith('gcloud resource-manager folders add-iam-policy-binding')) {
-      // Find the role in the command block
-      const blockStart = rawOutput.indexOf(line);
-      const blockText = rawOutput.substring(blockStart, rawOutput.indexOf('\n\n', blockStart + 1) === -1 ? rawOutput.length : rawOutput.indexOf('\n\n', blockStart + 1));
-      const roleMatch = blockText.match(/--role="([^"]+)"/);
-      if (roleMatch) {
-        const role = roleMatch[1];
-        if (rationaleMap[role]) {
-          annotated.push(`# ${rationaleMap[role]}`);
-        }
-      }
+  for (const block of rawOutput.split('\n\n')) {
+    const roleMatch = block.match(/^  --role="([^"]+)"/m);
+    if (roleMatch && rationaleMap[roleMatch[1]]) {
+      annotated.push(`# ${rationaleMap[roleMatch[1]]}\n${block}`);
+    } else if (block.startsWith('gcloud iam roles create')) {
+      annotated.push(`# Custom role with combined permissions for selected features\n${block}`);
+    } else {
+      annotated.push(block);
     }
-    if (line.startsWith('gcloud iam roles create')) {
-      annotated.push('# Custom role with combined permissions for selected features');
-    }
-    annotated.push(line);
   }
 
-  return annotated.join('\n');
+  return annotated.join('\n\n');
 }
 
 /**
@@ -306,7 +275,8 @@ function renderPolicySizeWarning(providerId, policyText) {
     return;
   }
 
-  const length = policyText.length;
+  // IAM does not count whitespace toward the managed policy limit.
+  const length = policyText.replace(/\s/g, '').length;
   const threshold = AWS_POLICY_SIZE_LIMIT * AWS_POLICY_SIZE_WARN_THRESHOLD;
 
   if (length < threshold) {
@@ -317,7 +287,7 @@ function renderPolicySizeWarning(providerId, policyText) {
   const warning = existing || document.createElement('div');
   warning.className = 'output__size-warning';
 
-  if (length >= AWS_POLICY_SIZE_LIMIT) {
+  if (length > AWS_POLICY_SIZE_LIMIT) {
     warning.classList.add('output__size-warning--exceeded');
     warning.innerHTML = `\u26A0 Policy size: ${length.toLocaleString()} / 6,144 characters \u2014 EXCEEDS AWS managed policy limit!`;
   } else {
@@ -440,8 +410,9 @@ export function updateBadge(providerId, features) {
       }
     }
   } else if (providerId === 'gcp') {
+    const gcpCustomRole = getGcpCustomRole(selectedIds);
     count = getGcpRoles(selectedIds).length;
-    count += getGcpCustomPermissions(selectedIds).length;
+    count += gcpCustomRole ? gcpCustomRole.permissions.length : 0;
   }
 
   badge.textContent = `${count} permissions`;

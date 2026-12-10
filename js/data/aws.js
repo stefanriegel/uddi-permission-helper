@@ -2,8 +2,9 @@
  * AWS permission data for UDDI Permission Scope Helper.
  *
  * AWS IAM permission data, Terraform HCL templates, setup guides, and
- * per-action rationale strings. The shared read-only baseline is sourced
- * from the Infoblox AWS Least Privilege IAM Permissions article.
+ * per-action rationale strings. The read-only statements are sourced
+ * from the Infoblox AWS Least Privilege IAM Permissions article; each
+ * capability gets only the statements of its asset categories.
  */
 
 export const AWS_READ_ONLY_POLICY_STATEMENTS = [
@@ -180,6 +181,14 @@ const vpcIpamDiscovery = {
     'directconnect:DescribeDirectConnectGateways'
   ],
   rationale: {
+    'ec2:DescribeVpcAttribute': 'Read VPC DNS attributes for network topology mapping',
+    'ec2:DescribeNetworkAcls': 'Read network ACLs for network topology mapping',
+    'ec2:DescribeManagedPrefixLists': 'Resolve prefix lists referenced by route tables',
+    'ec2:DescribeIpamResourceDiscoveries': 'Read the IPAM resource discovery configuration',
+    'ec2:GetIpamResourceCidrs': 'Read resource-level CIDRs tracked by AWS IPAM',
+    'directconnect:DescribeDirectConnectGatewayAttachments': 'List Direct Connect gateway attachments for hybrid topology',
+    'directconnect:DescribeConnections': 'List Direct Connect connections for hybrid topology',
+    'directconnect:DescribeVirtualInterfaces': 'List Direct Connect virtual interfaces for hybrid topology',
     'ec2:DescribeVpcs': 'List VPCs for network topology discovery',
     'ec2:DescribeSubnets': 'Enumerate subnets within each VPC',
     'ec2:DescribeAddresses': 'Discover Elastic IP allocations',
@@ -261,6 +270,17 @@ const ec2Networking = {
     'elasticloadbalancing:DescribeTargetHealth'
   ],
   rationale: {
+    'ec2:DescribeSecurityGroupRules': 'Read security group rules to find coverage gaps',
+    'ec2:DescribeSecurityGroupReferences': 'Find security groups referenced across VPC peerings',
+    'ec2:DescribeStaleSecurityGroups': 'Detect stale and orphaned security group rules',
+    'ec2:DescribeVolumeStatus': 'Read EBS volume status for unattached volume detection',
+    'ec2:DescribeSnapshots': 'Discover EBS snapshots to find orphaned ones',
+    'ec2:DescribeSnapshotAttribute': 'Read snapshot attributes for orphaned snapshot detection',
+    'elasticloadbalancing:DescribeLoadBalancerAttributes': 'Read load balancer attributes to detect orphaned load balancers',
+    'elasticloadbalancing:DescribeRules': 'Read listener routing rules',
+    'cloudwatch:ListMetrics': 'List resource metrics for zombie asset confidence scoring',
+    'cloudwatch:GetMetricStatistics': 'Read utilisation statistics for zombie asset confidence scoring',
+    'cloudwatch:GetMetricData': 'Read utilisation data for zombie asset confidence scoring',
     'ec2:DescribeInstances': 'List EC2 instances for asset inventory',
     'ec2:DescribeVolumes': 'Discover EBS volumes attached to instances',
     'ec2:DescribeNetworkInterfaces': 'Enumerate ENIs and their IP assignments',
@@ -308,9 +328,17 @@ const s3BucketVisibility = {
   actions: [
     's3:ListAllMyBuckets',
     's3:GetBucketPolicy',
-    's3:GetBucketPublicAccessBlock'
+    's3:GetBucketPublicAccessBlock',
+    'route53:ListHostedZones',
+    'route53:ListResourceRecordSets'
   ],
   rationale: {
+    'route53:ListHostedZones': 'List hosted zones to correlate DNS records with buckets (dangling DNS detection)',
+    'route53:ListResourceRecordSets': 'Read DNS records that point to S3 buckets (dangling DNS detection)',
+    's3:GetBucketLocation': 'Read the region of each bucket',
+    's3:GetBucketAcl': 'Read bucket ACLs for exposure detection',
+    's3:GetBucketPolicyStatus': 'Check whether a bucket policy makes the bucket public',
+    's3:GetBucketWebsite': 'Read website configuration for dangling DNS detection',
     's3:ListAllMyBuckets': 'Enumerate all S3 buckets in the account',
     's3:GetBucketPolicy': 'Read bucket policies to identify public access configurations',
     's3:GetBucketPublicAccessBlock': 'Check public access block settings for security posture'
@@ -582,6 +610,9 @@ const cloudForwardingFull = {
 4. Attach the policy to the IAM role used by Infoblox Universal DDI.`
 };
 
+// Infoblox requires exactly this role name (case-sensitive) in every account.
+const AWS_DISCOVERY_ROLE_NAME = 'infoblox_discovery';
+
 const multiAccount = {
   id: 'multiAccount',
   product: 'both',
@@ -600,7 +631,7 @@ const multiAccount = {
             Principal: { AWS: 'arn:aws:iam::902917483333:root' },
             Action: 'sts:AssumeRole',
             Condition: {
-              'ForAnyValue:StringEquals': { 'sts:ExternalId': ['<YOUR_EXTERNAL_ID>'] }
+              StringEquals: { 'sts:ExternalId': '<YOUR_EXTERNAL_ID>' }
             }
           }
         ]
@@ -612,7 +643,7 @@ const multiAccount = {
   },
   terraform: `# Repeat this role in every AWS account that Infoblox should discover.
 resource "aws_iam_role" "infoblox_uddi_discovery_role" {
-  name = "InfobloxUDDI-DiscoveryRole"
+  name = "infoblox_discovery"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -624,18 +655,19 @@ resource "aws_iam_role" "infoblox_uddi_discovery_role" {
         }
         Action = "sts:AssumeRole"
         Condition = {
-          "ForAnyValue:StringEquals" = {
-            "sts:ExternalId" = [var.infoblox_external_id]
+          StringEquals = {
+            "sts:ExternalId" = var.infoblox_external_id
           }
         }
       }
     ]
   })
 }`,
-  setupGuide: `1. In every AWS account to discover, create IAM role "InfobloxUDDI-DiscoveryRole" with the Infoblox trust policy.
+  setupGuide: `1. In every AWS account to discover, create IAM role "infoblox_discovery" (mandatory, case-sensitive name) with the Infoblox trust policy.
 2. Require the External ID supplied by the Infoblox Portal.
 3. Attach the generated discovery policy to the role in each account.
-4. Configure each account role ARN in the Infoblox Portal.`
+4. Configure each account role ARN in the Infoblox Portal.
+5. Optional, parent account only, for automatic sub-account discovery: also attach the AWS managed policy AWSOrganizationsReadOnlyAccess.`
 };
 
 /**
@@ -656,9 +688,54 @@ export const AWS_FEATURES = {
   multiAccount
 };
 
+// Vendor statements (asset categories) each capability needs in full.
+const AWS_FEATURE_STATEMENTS = {
+  vpcIpamDiscovery: ['VPCSubnetRouteReadOnly', 'IPAMReadOnly', 'DirectConnectReadOnly'],
+  ec2Networking: ['SecurityGroupReadOnly', 'StorageVolumeReadOnly', 'LoadBalancerReadOnly', 'CloudWatchReadOnly'],
+  s3BucketVisibility: ['S3BucketMetadataReadOnly'],
+  dnsRoute53ReadOnly: ['Route53ReadOnly'],
+  dnsRoute53Bidirectional: [],
+  cloudForwardingDiscovery: ['Route53ResolverReadOnly'],
+  cloudForwardingFull: ['Route53ResolverReadOnly']
+};
+
+// Asset types of the vendor per-asset table and the actions each one needs, for the
+// guide step that lists what a selection leaves out. Route 53 and Resolver rows are DNS
+// capabilities, not asset types; VPC Endpoints is left out because the wizard has no such choice.
+const AWS_ASSET_TYPE_ACTIONS = {
+  'Security Groups': ['ec2:DescribeSecurityGroups', 'ec2:DescribeSecurityGroupRules', 'ec2:DescribeSecurityGroupReferences', 'ec2:DescribeStaleSecurityGroups'],
+  'VPC': ['ec2:DescribeVpcs', 'ec2:DescribeVpcAttribute', 'ec2:DescribeVpcPeeringConnections', 'ec2:DescribeNetworkAcls'],
+  'Subnet': ['ec2:DescribeSubnets', 'ec2:DescribeAvailabilityZones', 'ec2:DescribeRouteTables'],
+  'Internet Gateways': ['ec2:DescribeInternetGateways', 'ec2:DescribeEgressOnlyInternetGateways'],
+  'NAT Gateways': ['ec2:DescribeNatGateways'],
+  'Transit Gateways': ['ec2:DescribeTransitGateways', 'ec2:DescribeTransitGatewayVpcAttachments', 'ec2:DescribeTransitGatewayPeeringAttachments'],
+  'Elastic IP Addresses': ['ec2:DescribeAddresses'],
+  'Route Tables': ['ec2:DescribeRouteTables'],
+  'Network Interfaces': ['ec2:DescribeNetworkInterfaces'],
+  'VPN Connection': ['ec2:DescribeVpnConnections'],
+  'VPN Gateway': ['ec2:DescribeVpnGateways'],
+  'Customer Gateway': ['ec2:DescribeCustomerGateways'],
+  'EBS Volumes': ['ec2:DescribeVolumes', 'ec2:DescribeVolumeStatus', 'ec2:DescribeSnapshots', 'ec2:DescribeSnapshotAttribute'],
+  'Direct Connect Gateway': ['directconnect:DescribeDirectConnectGateways', 'directconnect:DescribeDirectConnectGatewayAttachments', 'directconnect:DescribeConnections', 'directconnect:DescribeVirtualInterfaces'],
+  'S3 Buckets': ['s3:ListAllMyBuckets', 's3:GetBucketLocation'],
+  'S3 Bucket Public Access Blocks': ['s3:GetBucketPublicAccessBlock'],
+  'S3 Bucket Policies': ['s3:GetBucketPolicy', 's3:GetBucketPolicyStatus', 's3:GetBucketAcl', 's3:GetBucketWebsite'],
+  'Elastic LoadBalancer': ['elasticloadbalancing:DescribeLoadBalancers', 'elasticloadbalancing:DescribeLoadBalancerAttributes'],
+  'Listeners': ['elasticloadbalancing:DescribeListeners', 'elasticloadbalancing:DescribeRules'],
+  'Target Groups': ['elasticloadbalancing:DescribeTargetGroups', 'elasticloadbalancing:DescribeTargetHealth'],
+  'Instances': ['ec2:DescribeInstances', 'ec2:DescribeRegions'],
+  'Metrics': ['cloudwatch:ListMetrics', 'cloudwatch:GetMetricStatistics', 'cloudwatch:GetMetricData'],
+  'IPAMs': ['ec2:DescribeIpams'],
+  'Scopes': ['ec2:DescribeIpamScopes', 'ec2:DescribeIpamResourceDiscoveries'],
+  'Pools': ['ec2:DescribeIpamPools', 'ec2:GetIpamPoolCidrs', 'ec2:GetIpamPoolAllocations', 'ec2:GetIpamResourceCidrs']
+};
+
 /**
  * Merge and deduplicate IAM actions from selected feature IDs.
  *
+ * Each selected feature contributes its own `actions` and the vendor
+ * statements of its asset categories; every selection with permissions
+ * also gets ec2:DescribeRegions (initial AWS client/region setup).
  * Skips features that lack an `actions` array (e.g., multiAccount).
  * Returns a sorted, unique array of IAM action strings.
  *
@@ -675,11 +752,13 @@ export function getAwsActions(selectedFeatureIds) {
     return [];
   }
 
-  const allActions = [...AWS_SHARED_READ_ONLY_ACTIONS];
-  for (const id of selectedFeatureIds) {
-    const feature = AWS_FEATURES[id];
-    if (feature && Array.isArray(feature.actions)) {
-      allActions.push(...feature.actions);
+  const allActions = ['ec2:DescribeRegions'];
+  for (const id of selectedCapabilities) {
+    allActions.push(...AWS_FEATURES[id].actions);
+    for (const statement of AWS_READ_ONLY_POLICY_STATEMENTS) {
+      if (AWS_FEATURE_STATEMENTS[id].includes(statement.Sid)) {
+        allActions.push(...statement.Action);
+      }
     }
   }
   return [...new Set(allActions)].sort();
@@ -688,22 +767,26 @@ export function getAwsActions(selectedFeatureIds) {
 /**
  * Generate a complete AWS IAM policy JSON document from selected features.
  *
- * Produces the documented shared least-privilege read-only statements.
+ * Keeps the documented read-only statements (Sids and order), each filtered
+ * to the actions the selection needs; empty statements are dropped.
  * Selected management capabilities add their extra actions in a separate
- * statement while preserving the canonical read-only baseline.
+ * statement.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AWS_FEATURES
- * @returns {string} Pretty-printed JSON policy string
+ * @returns {string} Pretty-printed JSON policy string, or '' when no permissions are selected
  */
 export function generateAwsPolicy(selectedFeatureIds) {
   const actions = getAwsActions(selectedFeatureIds);
 
-  const statements = actions.length > 0
-    ? AWS_READ_ONLY_POLICY_STATEMENTS.map(statement => ({
-        ...statement,
-        Action: [...statement.Action]
-      }))
-    : [];
+  // An IAM policy with an empty Action list is invalid, so emit nothing.
+  if (actions.length === 0) {
+    return '';
+  }
+
+  const statements = AWS_READ_ONLY_POLICY_STATEMENTS.map(statement => ({
+    ...statement,
+    Action: statement.Action.filter(action => actions.includes(action))
+  })).filter(statement => statement.Action.length > 0);
 
   const additionalActions = actions.filter(
     action => !AWS_SHARED_READ_ONLY_ACTIONS.includes(action)
@@ -714,16 +797,6 @@ export function generateAwsPolicy(selectedFeatureIds) {
       Sid: 'InfobloxUDDIAdditionalManagement',
       Effect: 'Allow',
       Action: additionalActions,
-      Resource: '*'
-    });
-  }
-
-  // Fallback: if no actions at all, produce an empty statement
-  if (statements.length === 0) {
-    statements.push({
-      Sid: 'InfobloxUDDIPermissions',
-      Effect: 'Allow',
-      Action: [],
       Resource: '*'
     });
   }
@@ -750,6 +823,19 @@ export function generateAwsCli(selectedFeatureIds) {
   const parts = [];
   const hasMultiAccount = selectedFeatureIds.includes('multiAccount');
 
+  if (actions.length === 0 && !hasMultiAccount) {
+    return '';
+  }
+
+  // Strict mode in a subshell: a failed step (for example create-role on an existing role)
+  // stops the script, and a pasted script does not close the customer's terminal.
+  parts.push(`${hasMultiAccount
+    ? '# Run these commands in every AWS account that Infoblox should discover.'
+    : '# Run these commands in the AWS account that Infoblox should discover.'}
+# Runs in a subshell so a failed step stops the script without closing your terminal.
+(
+set -euo pipefail`);
+
   if (actions.length > 0) {
     const policyJson = generateAwsPolicy(selectedFeatureIds);
     parts.push(`# Create the managed policy for the selected AWS permissions
@@ -757,54 +843,49 @@ cat > infoblox-uddi-policy.json <<'EOF'
 ${policyJson}
 EOF
 
-aws iam create-policy \\
+POLICY_ARN=$(aws iam create-policy \\
   --policy-name "InfobloxUDDI-Discovery" \\
   --description "Infoblox Universal DDI - Combined discovery permissions" \\
-  --policy-document file://infoblox-uddi-policy.json
-
-aws iam attach-role-policy \\
-  --role-name "<DISCOVERY_ROLE_NAME>" \\
-  --policy-arn "arn:aws:iam::<ACCOUNT_ID>:policy/InfobloxUDDI-Discovery"`);
+  --policy-document file://infoblox-uddi-policy.json \\
+  --query 'Policy.Arn' --output text)`);
   }
 
-  if (hasMultiAccount) {
-    parts.push(`# Run in every AWS account that Infoblox should discover
+  parts.push(`# Create the role that Infoblox assumes. The role name ${AWS_DISCOVERY_ROLE_NAME} is mandatory and case-sensitive.
+# Replace <YOUR_EXTERNAL_ID> with the External ID from the Infoblox Portal and
+# confirm there that the Principal ID is 902917483333.
+# If the role already exists, check that its trust policy matches the one below before attaching.
 cat > infoblox-uddi-discovery-trust-policy.json <<'EOF'
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Principal": {
-        "AWS": "arn:aws:iam::902917483333:root"
-      },
-      "Action": "sts:AssumeRole",
-      "Condition": {
-        "ForAnyValue:StringEquals": {
-          "sts:ExternalId": [
-            "<INFOBLOX_EXTERNAL_ID>"
-          ]
-        }
-      }
-    }
-  ]
-}
+${JSON.stringify(multiAccount.policies[0].document, null, 2)}
 EOF
 
 aws iam create-role \\
-  --role-name "InfobloxUDDI-DiscoveryRole" \\
+  --role-name "${AWS_DISCOVERY_ROLE_NAME}" \\
   --assume-role-policy-document file://infoblox-uddi-discovery-trust-policy.json`);
+
+  if (actions.length > 0) {
+    parts.push(`# Attach the policy created above to the role
+aws iam attach-role-policy \\
+  --role-name "${AWS_DISCOVERY_ROLE_NAME}" \\
+  --policy-arn "$POLICY_ARN"`);
   }
 
-  return parts.join('\n\n');
+  if (hasMultiAccount) {
+    parts.push(`# Optional, parent (management) account only: uncomment if Infoblox should discover
+# the sub-accounts automatically instead of you entering every account role ARN.
+# aws iam attach-role-policy \\
+#   --role-name "${AWS_DISCOVERY_ROLE_NAME}" \\
+#   --policy-arn "arn:aws:iam::aws:policy/AWSOrganizationsReadOnlyAccess"`);
+  }
+
+  return `${parts.join('\n\n')}\n)`;
 }
 
 /**
  * Generate combined Terraform HCL for selected AWS features.
  *
- * Produces a single aws_iam_policy resource with all deduplicated actions.
- * If multiAccount is selected, also generates the directly trusted discovery
- * role that must be deployed in each configured AWS account.
+ * Produces a single aws_iam_policy resource with all deduplicated actions and
+ * the discovery role trusted by Infoblox. If multiAccount is selected, an
+ * opt-in AWSOrganizationsReadOnlyAccess attachment for the parent account is added.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AWS_FEATURES
  * @returns {string} Terraform HCL string
@@ -844,10 +925,19 @@ ${statementsHcl.join(',\n')}
 }`);
   }
 
-  if (hasMultiAccount) {
-    parts.push(`# Repeat this role in every AWS account that Infoblox should discover.
-resource "aws_iam_role" "infoblox_uddi_discovery_role" {
-  name = "InfobloxUDDI-DiscoveryRole"
+  if (actions.length === 0 && !hasMultiAccount) {
+    return '';
+  }
+
+  parts.unshift(`variable "infoblox_external_id" {
+  description = "External ID shown in the Infoblox Portal"
+  type        = string
+}`);
+
+  parts.push(`# The role name ${AWS_DISCOVERY_ROLE_NAME} is mandatory and case-sensitive.
+# Confirm in the Infoblox Portal that the Principal ID is 902917483333.
+${hasMultiAccount ? '# Apply this configuration in every AWS account that Infoblox should discover.\n' : ''}resource "aws_iam_role" "infoblox_uddi_discovery_role" {
+  name = "${AWS_DISCOVERY_ROLE_NAME}"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -859,20 +949,34 @@ resource "aws_iam_role" "infoblox_uddi_discovery_role" {
         }
         Action = "sts:AssumeRole"
         Condition = {
-          "ForAnyValue:StringEquals" = {
-            "sts:ExternalId" = [var.infoblox_external_id]
+          StringEquals = {
+            "sts:ExternalId" = var.infoblox_external_id
           }
         }
       }
     ]
   })
 }`);
-  }
 
-  if (actions.length > 0 && hasMultiAccount) {
+  if (actions.length > 0) {
     parts.push(`resource "aws_iam_role_policy_attachment" "infoblox_uddi_discovery" {
   role       = aws_iam_role.infoblox_uddi_discovery_role.name
   policy_arn = aws_iam_policy.infoblox_uddi_discovery.arn
+}`);
+  }
+
+  if (hasMultiAccount) {
+    parts.push(`variable "infoblox_parent_account" {
+  description = "Set to true only in the parent (management) account, and only if Infoblox should discover the sub-accounts automatically instead of you entering every account role ARN"
+  type        = bool
+  default     = false
+}
+
+# Optional, parent (management) account only: automatic sub-account discovery.
+resource "aws_iam_role_policy_attachment" "infoblox_uddi_organizations_read_only" {
+  count      = var.infoblox_parent_account ? 1 : 0
+  role       = aws_iam_role.infoblox_uddi_discovery_role.name
+  policy_arn = "arn:aws:iam::aws:policy/AWSOrganizationsReadOnlyAccess"
 }`);
   }
 
@@ -882,9 +986,9 @@ resource "aws_iam_role" "infoblox_uddi_discovery_role" {
 /**
  * Generate a combined step-by-step setup guide for selected AWS features.
  *
- * Standard features produce IAM Console instructions for creating policies
- * and roles. Multi-account adds sub-account role creation, trust policy
- * configuration, and External ID instructions.
+ * Produces IAM Console instructions for creating the policy and the role.
+ * Multi-account adds the per-account repetition and the optional
+ * parent-account Organizations policy.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AWS_FEATURES
  * @returns {string} Plain text guide with numbered steps
@@ -898,29 +1002,50 @@ export function generateAwsGuide(selectedFeatureIds) {
   if (actions.length > 0) {
     steps.push(`${stepNum}. Open the AWS IAM Console and navigate to Policies > Create Policy.`);
     stepNum++;
-    steps.push(`${stepNum}. Select the JSON tab and paste the generated policy document.`);
+    steps.push(hasMultiAccount
+      ? `${stepNum}. Select the JSON tab and paste only the "document" of the entry named "Permissions Policy" from the Policy tab, not the whole output.`
+      : `${stepNum}. Select the JSON tab and paste the content of the Policy tab as is.`);
     stepNum++;
     steps.push(`${stepNum}. Name the policy "InfobloxUDDI-Discovery" and create it.`);
     stepNum++;
-    steps.push(`${stepNum}. Create an IAM role named "InfobloxUDDI-DiscoveryRole". For the trusted entity, select "Another AWS account" and enter account ID 902917483333 (Infoblox service account).`);
-    stepNum++;
-    steps.push(`${stepNum}. Enable "Require external ID" and enter the External ID from the Infoblox Portal (found under cloud provider connection settings). This prevents confused deputy attacks.`);
-    stepNum++;
-    steps.push(`${stepNum}. Attach the "InfobloxUDDI-Discovery" policy to the role.`);
-    stepNum++;
-    steps.push(`${stepNum}. Copy the role ARN and configure it in the Infoblox Portal under cloud provider settings.`);
-    stepNum++;
   }
 
-  if (hasMultiAccount) {
-    steps.push(`${stepNum}. Repeat the "InfobloxUDDI-DiscoveryRole" in every AWS account that Infoblox should discover, with the trust policy allowing arn:aws:iam::902917483333:root to assume it.`);
+  if (actions.length > 0 || hasMultiAccount) {
+    // The Policy tab shows the trust policy only with Multi-Account; the console wizard writes it itself.
+    const trustHint = !hasMultiAccount
+      ? ''
+      : actions.length > 0
+        ? ' The resulting trust relationship of the role must match the "document" of the entry named "Trust Policy" in the Policy tab.'
+        : ' The resulting trust relationship of the role must match the trust policy shown in the Policy tab.';
+    steps.push(`${stepNum}. Create an IAM role named "${AWS_DISCOVERY_ROLE_NAME}". This name is mandatory and case-sensitive. For the trusted entity, select "Another AWS account" and enter the Principal ID shown in the Infoblox Portal (902917483333; confirm it in the Portal).`);
     stepNum++;
-    steps.push(`${stepNum}. Require the External ID from the Infoblox Portal in each role trust policy.`);
+    steps.push(`${stepNum}. Enable "Require external ID" and enter the External ID from the Infoblox Portal (found under cloud provider connection settings). This prevents confused deputy attacks.${trustHint}`);
     stepNum++;
-    steps.push(`${stepNum}. Attach the generated "InfobloxUDDI-Discovery" policy to the role in each account.`);
-    stepNum++;
-    steps.push(`${stepNum}. Configure every account role ARN in the Infoblox Portal.`);
-    stepNum++;
+    if (actions.length > 0) {
+      steps.push(`${stepNum}. Attach the "InfobloxUDDI-Discovery" policy to the role.`);
+      stepNum++;
+    } else {
+      steps.push(`${stepNum}. Attach a permissions policy to the role. This selection only sets up the role trust in each account; discovery still needs the permissions policy (select the capabilities you use to generate it, or attach your existing discovery policy).`);
+      stepNum++;
+    }
+    if (hasMultiAccount) {
+      steps.push(`${stepNum}. Repeat the steps above in every AWS account that Infoblox should discover, with the same role name, Principal ID and External ID.`);
+      stepNum++;
+      steps.push(`${stepNum}. Configure every account role ARN in the Infoblox Portal under cloud provider settings.`);
+      stepNum++;
+      steps.push(`${stepNum}. Optional, parent (management) account only: if you use "Auto-Discover Multiple" in the Infoblox Portal, so that Infoblox discovers the sub-accounts automatically instead of you entering every account role ARN, also attach the AWS managed policy "AWSOrganizationsReadOnlyAccess" to the role in the parent account. Only if the account you discover from is a member account, not the AWS management account: the management account must also grant it access with an AWS Organizations delegation (resource) policy.`);
+      stepNum++;
+    } else {
+      steps.push(`${stepNum}. Copy the role ARN and configure it in the Infoblox Portal under cloud provider settings.`);
+      stepNum++;
+    }
+    // Infoblox: resources left out of the policy must also be excluded in the discovery job.
+    const excluded = Object.keys(AWS_ASSET_TYPE_ACTIONS)
+      .filter(asset => !AWS_ASSET_TYPE_ACTIONS[asset].every(action => actions.includes(action)));
+    if (excluded.length > 0 && selectedFeatureIds.some(id => AWS_FEATURES[id]?.product === 'assetInsight')) {
+      steps.push(`${stepNum}. In the discovery job in the Infoblox Portal, open "Excluded Asset Types" and exclude the asset types this policy does not grant: ${excluded.join(', ')}.`);
+      stepNum++;
+    }
   }
 
   return steps.join('\n');
