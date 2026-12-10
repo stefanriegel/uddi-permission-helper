@@ -495,7 +495,8 @@ describe('generateAzureGuide', () => {
   it('ends with single-subscription onboarding and keeps the credential options apart', () => {
     const [discovery, clientId, staticCreds] = generateAzureGuide(['vnetNetworkDiscovery']).trim().split('\n').slice(-3);
     assert.ok(discovery.includes('Integrations > Discovery > Cloud') && discovery.includes('Account Preference "Single"'));
-    assert.ok(clientId.includes('Client ID + Tenant ID') && clientId.includes('Tenant ID and the Subscription ID'));
+    assert.ok(discovery.includes('enter the target Subscription ID when the discovery wizard asks for it, apart from the credential fields'), 'Single mode asks for the Subscription ID for both credential options');
+    assert.ok(clientId.includes('Client ID + Tenant ID') && clientId.includes('enter the Tenant ID.'));
     assert.ok(!clientId.includes('Client Secret'), 'no static credential input in the Client ID + Tenant ID step');
     assert.ok(staticCreds.includes('Configure > Administration > Credentials > Create > Microsoft Azure'));
     assert.ok(staticCreds.includes('(Tenant ID, Client ID, Client Secret)') && !staticCreds.includes('Subscription ID'));

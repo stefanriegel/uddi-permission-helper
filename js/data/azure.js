@@ -603,10 +603,10 @@ export function generateAzureGuide(selectedFeatureIds) {
 
   // Final steps: Infoblox Portal, one step per credential option so their inputs stay apart
   steps.push(`${stepNum}. Finish the discovery configuration under Integrations > Discovery > Cloud: ${hasMultiSub
-    ? 'set Account Preference to "Auto-Discover Multiple" for the multi-subscription discovery job and enter the target Subscription ID when the discovery wizard asks for it, apart from the credential fields'
-    : 'keep Account Preference "Single"'}.`);
+    ? 'set Account Preference to "Auto-Discover Multiple" for the multi-subscription discovery job'
+    : 'keep Account Preference "Single"'} and enter the target Subscription ID when the discovery wizard asks for it, apart from the credential fields.`);
   stepNum++;
-  steps.push(`${stepNum}. Credential option Client ID + Tenant ID: enter the Tenant ID${hasMultiSub ? '' : ' and the Subscription ID'}.`);
+  steps.push(`${stepNum}. Credential option Client ID + Tenant ID: enter the Tenant ID.`);
   stepNum++;
   steps.push(`${stepNum}. Credential option static credentials${hasMultiSub ? ' (Infoblox documents multi-subscription discovery with these)' : ''}: in the Infoblox Portal, create the credential under Configure > Administration > Credentials > Create > Microsoft Azure (Tenant ID, Client ID, Client Secret) and select it in the discovery configuration.`);
 
