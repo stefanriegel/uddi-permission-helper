@@ -18,6 +18,15 @@ import {
 } from '../js/data/aws.js';
 import { buildAnnotatedAwsPolicy, getActiveTabArtifact, renderOutput } from '../js/output.js';
 
+// Together these give the complete documented read-only policy.
+const AWS_READ_FEATURE_IDS = [
+  'vpcIpamDiscovery',
+  'ec2Networking',
+  's3BucketVisibility',
+  'dnsRoute53ReadOnly',
+  'cloudForwardingDiscovery'
+];
+
 // --- getAwsActions ---
 
 describe('getAwsActions', () => {
@@ -31,29 +40,74 @@ describe('getAwsActions', () => {
     assert.deepStrictEqual(result, []);
   });
 
-  it('returns the complete 68-action shared read-only baseline for an AWS discovery capability', () => {
+  it('gives a single capability only its own statements plus ec2:DescribeRegions', () => {
+    const statementActions = sids => AWS_READ_ONLY_POLICY_STATEMENTS
+      .filter(statement => sids.includes(statement.Sid))
+      .flatMap(statement => statement.Action);
+
+    assert.deepStrictEqual(
+      getAwsActions(['vpcIpamDiscovery']),
+      [...new Set(statementActions(['VPCSubnetRouteReadOnly', 'IPAMReadOnly', 'DirectConnectReadOnly']))].sort()
+    );
+    assert.deepStrictEqual(
+      getAwsActions(['s3BucketVisibility']),
+      ['ec2:DescribeRegions', ...statementActions(['S3BucketMetadataReadOnly'])].sort()
+    );
+    assert.deepStrictEqual(
+      JSON.parse(generateAwsPolicy(['s3BucketVisibility'])).Statement.map(statement => [statement.Sid, statement.Action.length]),
+      [['S3BucketMetadataReadOnly', 7], ['VPCSubnetRouteReadOnly', 1]]
+    );
+  });
+
+  it('gives DNS read-only alone exactly the eight documented Route 53 sync actions', () => {
+    const result = getAwsActions(['dnsRoute53ReadOnly']);
+
+    assert.deepStrictEqual(result, [
+      'ec2:DescribeRegions',
+      'route53:GetHealthCheck',
+      'route53:GetHostedZone',
+      'route53:ListHealthChecks',
+      'route53:ListHostedZones',
+      'route53:ListQueryLoggingConfigs',
+      'route53:ListResourceRecordSets',
+      'route53:ListTagsForResources'
+    ]);
+    assert.ok(!result.some(action => /^(s3|directconnect|cloudwatch):|^ec2:DescribeInstances$/.test(action)));
+  });
+
+  it('assigns every documented read-only action to at least one capability', () => {
+    const covered = new Set(
+      Object.keys(AWS_FEATURES).flatMap(id => getAwsActions([id]))
+    );
+
+    for (const action of AWS_READ_ONLY_POLICY_STATEMENTS.flatMap(statement => statement.Action)) {
+      assert.ok(covered.has(action), `${action} belongs to no capability`);
+    }
+  });
+
+  it('returns sorted unique actions for a single capability', () => {
     const result = getAwsActions(['vpcIpamDiscovery']);
-    assert.equal(result.length, 68);
+    assert.equal(result.length, 32);
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
     const sorted = [...result].sort();
     assert.deepStrictEqual(result, sorted, 'should be sorted alphabetically');
   });
 
-  it('does not duplicate the shared baseline when multiple read-only capabilities are selected', () => {
+  it('does not duplicate actions shared by two capabilities', () => {
     const result = getAwsActions(['vpcIpamDiscovery', 'ec2Networking']);
-    assert.equal(result.length, 68);
+    assert.equal(result.length, 50);
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
   });
 
-  it('adds only bidirectional DNS management actions to the shared baseline', () => {
+  it('adds the Route 53 statement and the bidirectional DNS management actions', () => {
     const result = getAwsActions(['vpcIpamDiscovery', 'dnsRoute53Bidirectional']);
-    assert.equal(result.length, 74);
+    assert.equal(result.length, 45);
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
   });
 
-  it('does not duplicate the shared baseline for cloud forwarding discovery', () => {
+  it('adds only the Resolver statement for cloud forwarding discovery', () => {
     const result = getAwsActions(['vpcIpamDiscovery', 'cloudForwardingDiscovery']);
-    assert.equal(result.length, 68);
+    assert.equal(result.length, 36);
     assert.equal(result.length, new Set(result).size, 'should have no duplicates');
   });
 
@@ -84,7 +138,7 @@ describe('generateAwsPolicy', () => {
     );
 
     assert.deepStrictEqual(
-      JSON.parse(generateAwsPolicy(['vpcIpamDiscovery'])),
+      JSON.parse(generateAwsPolicy(AWS_READ_FEATURE_IDS)),
       expected
     );
   });
@@ -93,7 +147,7 @@ describe('generateAwsPolicy', () => {
     const policyOutput = buildAnnotatedAwsPolicy(['vpcIpamDiscovery']);
     const parsed = JSON.parse(policyOutput);
 
-    assert.equal(parsed.Statement.length, 10);
+    assert.equal(parsed.Statement.length, 3);
   });
 
   it('renders the configured trust policy for a Multi-Account-only selection', () => {
@@ -226,7 +280,7 @@ describe('generateAwsPolicy', () => {
   });
 
   it('emits the documented 68-action read-only policy as 10 named statements', () => {
-    const parsed = JSON.parse(generateAwsPolicy(['vpcIpamDiscovery']));
+    const parsed = JSON.parse(generateAwsPolicy(AWS_READ_FEATURE_IDS));
     const actions = parsed.Statement.flatMap(statement => statement.Action);
 
     assert.equal(parsed.Statement.length, 10);
@@ -255,7 +309,7 @@ describe('generateAwsPolicy', () => {
     const parsed = JSON.parse(json);
     assert.equal(parsed.Version, '2012-10-17');
     assert.ok(Array.isArray(parsed.Statement), 'Statement should be an array');
-    assert.equal(parsed.Statement.length, 10);
+    assert.equal(parsed.Statement.length, 3);
     assert.ok(parsed.Statement.every(statement => statement.Effect === 'Allow'));
     assert.ok(parsed.Statement.every(statement => statement.Resource === '*'));
   });
@@ -270,9 +324,9 @@ describe('generateAwsPolicy', () => {
     const json = generateAwsPolicy(['vpcIpamDiscovery', 'dnsRoute53Bidirectional']);
     const parsed = JSON.parse(json);
     const actions = parsed.Statement.flatMap(statement => statement.Action);
-    assert.equal(parsed.Statement.length, 11);
-    assert.equal(actions.length, 74);
-    assert.equal(new Set(actions).size, 74);
+    assert.equal(parsed.Statement.length, 5);
+    assert.equal(actions.length, 45);
+    assert.equal(new Set(actions).size, 45);
   });
 
   it('never emits a policy with an empty Action list', () => {
@@ -288,11 +342,13 @@ describe('generateAwsPolicy', () => {
     }
   });
 
-  it('preserves named audit blocks for non-S3 feature selections', () => {
+  it('keeps the documented statement names and order for a partial selection', () => {
     const json = generateAwsPolicy(['vpcIpamDiscovery']);
     const parsed = JSON.parse(json);
-    assert.equal(parsed.Statement.length, 10);
-    assert.equal(parsed.Statement[0].Sid, 'S3BucketMetadataReadOnly');
+    assert.deepStrictEqual(
+      parsed.Statement.map(statement => statement.Sid),
+      ['VPCSubnetRouteReadOnly', 'IPAMReadOnly', 'DirectConnectReadOnly']
+    );
   });
 
   it('uses the documented wildcard resource for S3 metadata reads', () => {
@@ -302,16 +358,16 @@ describe('generateAwsPolicy', () => {
       statement => statement.Sid === 'S3BucketMetadataReadOnly'
     );
 
-    assert.equal(parsed.Statement.length, 10);
+    assert.equal(parsed.Statement.length, 2);
     assert.equal(s3Statement.Action.length, 7);
     assert.equal(s3Statement.Resource, '*');
   });
 
-  it('mixed read-only features still produce one shared documented policy', () => {
+  it('mixed read-only features produce one policy with only their statements', () => {
     const json = generateAwsPolicy(['vpcIpamDiscovery', 's3BucketVisibility']);
     const parsed = JSON.parse(json);
-    assert.equal(parsed.Statement.length, 10);
-    assert.equal(parsed.Statement.flatMap(statement => statement.Action).length, 68);
+    assert.equal(parsed.Statement.length, 4);
+    assert.equal(parsed.Statement.flatMap(statement => statement.Action).length, 39);
   });
 });
 
@@ -400,7 +456,7 @@ describe('generateAwsCli', () => {
 
 describe('generateAwsTerraform', () => {
   it('contains the complete documented read-only policy with matching statement IDs', () => {
-    const tf = generateAwsTerraform(['vpcIpamDiscovery']);
+    const tf = generateAwsTerraform(AWS_READ_FEATURE_IDS);
 
     for (const statement of AWS_READ_ONLY_POLICY_STATEMENTS) {
       assert.ok(tf.includes(statement.Sid), `missing Terraform statement ${statement.Sid}`);
@@ -469,6 +525,21 @@ describe('generateAwsTerraform', () => {
 // --- generateAwsGuide ---
 
 describe('generateAwsGuide', () => {
+  it('tells Asset Insights users to exclude the asset types the policy leaves out', () => {
+    const exclusion = ids => generateAwsGuide(ids).split('\n').filter(step => step.includes('"Excluded Asset Types"'));
+
+    const s3Only = exclusion(['s3BucketVisibility']);
+    assert.equal(s3Only.length, 1);
+    assert.ok(s3Only[0].includes('security groups and EC2 instances'));
+    assert.ok(s3Only[0].includes('Direct Connect'));
+    assert.ok(!s3Only[0].includes('S3 buckets'));
+    assert.ok(exclusion(['vpcIpamDiscovery', 'multiAccount'])[0].includes('S3 buckets'));
+
+    assert.deepStrictEqual(exclusion(['vpcIpamDiscovery', 'ec2Networking', 's3BucketVisibility']), []);
+    assert.deepStrictEqual(exclusion(['dnsRoute53ReadOnly']), []);
+    assert.deepStrictEqual(exclusion(['multiAccount']), []);
+  });
+
   it('returns numbered steps for standard features', () => {
     const guide = generateAwsGuide(['vpcIpamDiscovery']);
     assert.ok(guide.includes('1.'), 'should have step 1');

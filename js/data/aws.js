@@ -2,8 +2,9 @@
  * AWS permission data for UDDI Permission Scope Helper.
  *
  * AWS IAM permission data, Terraform HCL templates, setup guides, and
- * per-action rationale strings. The shared read-only baseline is sourced
- * from the Infoblox AWS Least Privilege IAM Permissions article.
+ * per-action rationale strings. The read-only statements are sourced
+ * from the Infoblox AWS Least Privilege IAM Permissions article; each
+ * capability gets only the statements of its asset categories.
  */
 
 export const AWS_READ_ONLY_POLICY_STATEMENTS = [
@@ -180,6 +181,14 @@ const vpcIpamDiscovery = {
     'directconnect:DescribeDirectConnectGateways'
   ],
   rationale: {
+    'ec2:DescribeVpcAttribute': 'Read VPC DNS attributes for network topology mapping',
+    'ec2:DescribeNetworkAcls': 'Read network ACLs for network topology mapping',
+    'ec2:DescribeManagedPrefixLists': 'Resolve prefix lists referenced by route tables',
+    'ec2:DescribeIpamResourceDiscoveries': 'Read the IPAM resource discovery configuration',
+    'ec2:GetIpamResourceCidrs': 'Read resource-level CIDRs tracked by AWS IPAM',
+    'directconnect:DescribeDirectConnectGatewayAttachments': 'List Direct Connect gateway attachments for hybrid topology',
+    'directconnect:DescribeConnections': 'List Direct Connect connections for hybrid topology',
+    'directconnect:DescribeVirtualInterfaces': 'List Direct Connect virtual interfaces for hybrid topology',
     'ec2:DescribeVpcs': 'List VPCs for network topology discovery',
     'ec2:DescribeSubnets': 'Enumerate subnets within each VPC',
     'ec2:DescribeAddresses': 'Discover Elastic IP allocations',
@@ -261,6 +270,17 @@ const ec2Networking = {
     'elasticloadbalancing:DescribeTargetHealth'
   ],
   rationale: {
+    'ec2:DescribeSecurityGroupRules': 'Read security group rules to find coverage gaps',
+    'ec2:DescribeSecurityGroupReferences': 'Find security groups referenced across VPC peerings',
+    'ec2:DescribeStaleSecurityGroups': 'Detect stale and orphaned security group rules',
+    'ec2:DescribeVolumeStatus': 'Read EBS volume status for unattached volume detection',
+    'ec2:DescribeSnapshots': 'Discover EBS snapshots to find orphaned ones',
+    'ec2:DescribeSnapshotAttribute': 'Read snapshot attributes for orphaned snapshot detection',
+    'elasticloadbalancing:DescribeLoadBalancerAttributes': 'Read load balancer attributes to detect orphaned load balancers',
+    'elasticloadbalancing:DescribeRules': 'Read listener routing rules',
+    'cloudwatch:ListMetrics': 'List resource metrics for zombie asset confidence scoring',
+    'cloudwatch:GetMetricStatistics': 'Read utilisation statistics for zombie asset confidence scoring',
+    'cloudwatch:GetMetricData': 'Read utilisation data for zombie asset confidence scoring',
     'ec2:DescribeInstances': 'List EC2 instances for asset inventory',
     'ec2:DescribeVolumes': 'Discover EBS volumes attached to instances',
     'ec2:DescribeNetworkInterfaces': 'Enumerate ENIs and their IP assignments',
@@ -311,6 +331,10 @@ const s3BucketVisibility = {
     's3:GetBucketPublicAccessBlock'
   ],
   rationale: {
+    's3:GetBucketLocation': 'Read the region of each bucket',
+    's3:GetBucketAcl': 'Read bucket ACLs for exposure detection',
+    's3:GetBucketPolicyStatus': 'Check whether a bucket policy makes the bucket public',
+    's3:GetBucketWebsite': 'Read website configuration for dangling DNS detection',
     's3:ListAllMyBuckets': 'Enumerate all S3 buckets in the account',
     's3:GetBucketPolicy': 'Read bucket policies to identify public access configurations',
     's3:GetBucketPublicAccessBlock': 'Check public access block settings for security posture'
@@ -660,9 +684,36 @@ export const AWS_FEATURES = {
   multiAccount
 };
 
+// Vendor statements (asset categories) each capability needs in full.
+const AWS_FEATURE_STATEMENTS = {
+  vpcIpamDiscovery: ['VPCSubnetRouteReadOnly', 'IPAMReadOnly', 'DirectConnectReadOnly'],
+  ec2Networking: ['SecurityGroupReadOnly', 'StorageVolumeReadOnly', 'LoadBalancerReadOnly', 'CloudWatchReadOnly'],
+  s3BucketVisibility: ['S3BucketMetadataReadOnly'],
+  dnsRoute53ReadOnly: ['Route53ReadOnly'],
+  dnsRoute53Bidirectional: ['Route53ReadOnly'],
+  cloudForwardingDiscovery: ['Route53ResolverReadOnly'],
+  cloudForwardingFull: ['Route53ResolverReadOnly']
+};
+
+// Names for the guide step that lists the asset categories a selection leaves out
+// (Route 53 and Resolver are DNS sync, not asset types of the discovery job).
+const AWS_STATEMENT_ASSETS = {
+  S3BucketMetadataReadOnly: 'S3 buckets',
+  VPCSubnetRouteReadOnly: 'VPCs, subnets, gateways and routing',
+  IPAMReadOnly: 'AWS IPAM',
+  SecurityGroupReadOnly: 'security groups and EC2 instances',
+  StorageVolumeReadOnly: 'EBS volumes and snapshots',
+  LoadBalancerReadOnly: 'load balancers',
+  DirectConnectReadOnly: 'Direct Connect',
+  CloudWatchReadOnly: 'CloudWatch metrics'
+};
+
 /**
  * Merge and deduplicate IAM actions from selected feature IDs.
  *
+ * Each selected feature contributes its own `actions` and the vendor
+ * statements of its asset categories; every selection with permissions
+ * also gets ec2:DescribeRegions (initial AWS client/region setup).
  * Skips features that lack an `actions` array (e.g., multiAccount).
  * Returns a sorted, unique array of IAM action strings.
  *
@@ -679,11 +730,13 @@ export function getAwsActions(selectedFeatureIds) {
     return [];
   }
 
-  const allActions = [...AWS_SHARED_READ_ONLY_ACTIONS];
-  for (const id of selectedFeatureIds) {
-    const feature = AWS_FEATURES[id];
-    if (feature && Array.isArray(feature.actions)) {
-      allActions.push(...feature.actions);
+  const allActions = ['ec2:DescribeRegions'];
+  for (const id of selectedCapabilities) {
+    allActions.push(...AWS_FEATURES[id].actions);
+    for (const statement of AWS_READ_ONLY_POLICY_STATEMENTS) {
+      if (AWS_FEATURE_STATEMENTS[id].includes(statement.Sid)) {
+        allActions.push(...statement.Action);
+      }
     }
   }
   return [...new Set(allActions)].sort();
@@ -692,9 +745,10 @@ export function getAwsActions(selectedFeatureIds) {
 /**
  * Generate a complete AWS IAM policy JSON document from selected features.
  *
- * Produces the documented shared least-privilege read-only statements.
+ * Keeps the documented read-only statements (Sids and order), each filtered
+ * to the actions the selection needs; empty statements are dropped.
  * Selected management capabilities add their extra actions in a separate
- * statement while preserving the canonical read-only baseline.
+ * statement.
  *
  * @param {string[]} selectedFeatureIds - Array of feature ID keys from AWS_FEATURES
  * @returns {string} Pretty-printed JSON policy string, or '' when no permissions are selected
@@ -709,8 +763,8 @@ export function generateAwsPolicy(selectedFeatureIds) {
 
   const statements = AWS_READ_ONLY_POLICY_STATEMENTS.map(statement => ({
     ...statement,
-    Action: [...statement.Action]
-  }));
+    Action: statement.Action.filter(action => actions.includes(action))
+  })).filter(statement => statement.Action.length > 0);
 
   const additionalActions = actions.filter(
     action => !AWS_SHARED_READ_ONLY_ACTIONS.includes(action)
@@ -961,6 +1015,14 @@ export function generateAwsGuide(selectedFeatureIds) {
       stepNum++;
     } else {
       steps.push(`${stepNum}. Copy the role ARN and configure it in the Infoblox Portal under cloud provider settings.`);
+      stepNum++;
+    }
+    // Infoblox: resources left out of the policy must also be excluded in the discovery job.
+    const excluded = AWS_READ_ONLY_POLICY_STATEMENTS
+      .filter(statement => AWS_STATEMENT_ASSETS[statement.Sid] && !statement.Action.every(action => actions.includes(action)))
+      .map(statement => AWS_STATEMENT_ASSETS[statement.Sid]);
+    if (excluded.length > 0 && selectedFeatureIds.some(id => AWS_FEATURES[id]?.product === 'assetInsight')) {
+      steps.push(`${stepNum}. In the discovery job in the Infoblox Portal, open "Excluded Asset Types" and exclude the asset types this policy does not grant: ${excluded.join('; ')}.`);
       stepNum++;
     }
   }
